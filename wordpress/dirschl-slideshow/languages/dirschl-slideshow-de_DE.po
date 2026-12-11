@@ -1,0 +1,59 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: DIRSCHL Slideshow 2.7.0\n"
+"Language: de_DE\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+msgid "Choose an existing folder from Happy Files or Real Media Library. The slideshow reads the photos and captions from the media library each time the page is rendered."
+msgstr "Wählen Sie einen vorhandenen Ordner aus Happy Files oder Real Media Library. Die Slideshow liest Fotos und Bildunterschriften beim Aufbau der Seite aus der Mediathek."
+
+msgid "Choose a folder"
+msgstr "Ordner auswählen"
+
+msgid "Copy this shortcode into your page."
+msgstr "Kopieren Sie diesen Shortcode auf Ihre Seite."
+
+msgid "Create a media folder in Happy Files or Real Media Library to get started."
+msgstr "Legen Sie zunächst einen Medienordner in Happy Files oder Real Media Library an."
+
+msgid "Desktop setup"
+msgstr "Desktop einrichten"
+
+msgid "Media folder"
+msgstr "Medienordner"
+
+msgid "Media folders"
+msgstr "Medienordner"
+
+msgid "Next photo"
+msgstr "Nächstes Foto"
+
+msgid "Pause"
+msgstr "Pause"
+
+msgid "Play"
+msgstr "Abspielen"
+
+msgid "Previous photo"
+msgstr "Vorheriges Foto"
+
+msgid "Settings"
+msgstr "Einstellungen"
+
+msgid "Show shortcode"
+msgstr "Shortcode anzeigen"
+
+msgid "Slideshow from a media folder"
+msgstr "Slideshow aus einem Medienordner"
+
+msgid "The default slideshow plays each photo for five seconds and fades to the next. It uses the media library on this site and works without a show host or an API connection. Folder slideshows use publicly accessible media files."
+msgstr "Standardmäßig zeigt die Slideshow jedes Foto fünf Sekunden lang und blendet zum nächsten über. Sie verwendet die Mediathek dieser Website und benötigt weder einen Show-Host noch eine API-Verbindung. Ordner-Slideshows verwenden öffentlich erreichbare Mediendateien."
+
+msgid "You can set interval (seconds), autoplay (yes or no), transition (fade or none), ratio (such as 16/9), or fit (contain or cover) in the shortcode."
+msgstr "Im Shortcode können Sie interval (Sekunden), autoplay (yes oder no), transition (fade oder none), ratio (zum Beispiel 16/9) oder fit (contain oder cover) festlegen."
+
+msgid "Activate DIRSCHL Slideshow in Network Admin to replace the network-active legacy plugin."
+msgstr "Aktivieren Sie DIRSCHL Slideshow in der Netzwerkverwaltung, um das netzwerkweit aktive bisherige Plugin abzulösen."

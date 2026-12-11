@@ -1,0 +1,108 @@
+name: Desktop Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build-desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            script: dist:mac
+            artifact: mac-build
+            media: darwin-arm64
+          - os: windows-latest
+            script: dist:win
+            artifact: win-x64-build
+            media: win32-x64
+          - os: ubuntu-22.04
+            script: dist:linux
+            artifact: linux-x64-build
+            media: linux-x64
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install Linux packaging dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgtk-3-0 libnss3 libasound2 libdrm2 libgbm1 libopenjp2-tools php-cli nasm zlib1g-dev fonts-dejavu-core
+
+      - name: Set up Windows media toolchain
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          install: >-
+            curl git make patch xz tar gzip
+            mingw-w64-x86_64-gcc mingw-w64-x86_64-pkgconf
+            mingw-w64-x86_64-nasm mingw-w64-x86_64-zlib
+
+      - name: Cache release media tools
+        uses: actions/cache@v4
+        with:
+          path: dist/release-media-tools/${{ matrix.media }}
+          key: media-tools-${{ matrix.os }}-${{ hashFiles('scripts/build-release-media.sh') }}
+
+      - name: Build Windows media tools
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: bash scripts/build-release-media.sh
+
+      - name: Build macOS and Linux media tools
+        if: runner.os != 'Windows'
+        shell: bash
+        run: bash scripts/build-release-media.sh
+
+      - name: Install Dependencies
+        env:
+          PUPPETEER_SKIP_DOWNLOAD: "true"
+        run: npm ci --include=dev
+
+      - name: Normalize Windows Home Paths
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          "HOME=$env:GITHUB_WORKSPACE" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "USERPROFILE=$env:GITHUB_WORKSPACE" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Test upload guards
+        if: runner.os == 'Linux'
+        run: |
+          php tests/static-publish-guard.test.php
+          node --test tests/show-host-security.test.cjs
+
+      - name: Build Desktop Package
+        env:
+          SLIDESHOW_MEDIA_TOOLS_DIR: ${{ github.workspace }}/dist/release-media-tools/${{ matrix.media }}
+        run: npm run ${{ matrix.script }}
+
+      - name: Test packaged runtime and export safeguards
+        run: node scripts/smoke-desktop.cjs
+
+      - name: Upload Dist Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          if-no-files-found: error
+          path: |
+            dist/*.dmg
+            dist/*.exe
+            dist/*.AppImage
+            dist/*.blockmap

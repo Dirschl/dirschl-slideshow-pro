@@ -1,0 +1,163 @@
+generator client {
+  provider = "prisma-client-js"
+  output   = "../generated/postgres"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum SlideshowRole {
+  OWNER
+  EDITOR
+  VIEWER
+}
+
+enum SlideType {
+  IMAGE
+  VIDEO
+  TEXT
+  REDIRECT
+}
+
+enum AssetKind {
+  IMAGE
+  VIDEO
+  AUDIO
+}
+
+enum SortMode {
+  NAME
+  DATE
+  MANUAL
+}
+
+enum OutputProfile {
+  LOCAL_4K
+  WEB_FHD
+}
+
+model User {
+  id          String            @id @default(cuid())
+  email       String?           @unique
+  name        String?
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+  ownedShows  Slideshow[]       @relation("SlideshowOwner")
+  memberships SlideshowMember[]
+}
+
+model Slideshow {
+  id                 String            @id @default(cuid())
+  slug               String            @unique
+  title              String
+  description        String?
+  ownerId            String
+  owner              User              @relation("SlideshowOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  members            SlideshowMember[]
+  slides             Slide[]
+  tracks             SlideshowTrack[]
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+
+  seoTitle           String?
+  seoDescription     String?
+  ogImageUrl         String?
+  seoIndex           Boolean           @default(false)
+
+  defaultSortMode    SortMode          @default(NAME)
+  manualSortTouched  Boolean           @default(false)
+
+  defaultSlideMs     Int               @default(5000)
+  transitionMs       Int               @default(700)
+  loopEnabled        Boolean           @default(true)
+  subtitleBgColor    String            @default("#000000")
+  outputProfileLocal OutputProfile     @default(LOCAL_4K)
+  outputProfileWeb   OutputProfile     @default(WEB_FHD)
+  keyboardEnabled    Boolean           @default(true)
+  mutedByDefault     Boolean           @default(false)
+}
+
+model SlideshowMember {
+  id          String        @id @default(cuid())
+  slideshowId String
+  userId      String
+  role        SlideshowRole @default(VIEWER)
+  slideshow   Slideshow     @relation(fields: [slideshowId], references: [id], onDelete: Cascade)
+  user        User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt   DateTime      @default(now())
+
+  @@unique([slideshowId, userId])
+}
+
+model MediaAsset {
+  id               String      @id @default(cuid())
+  kind             AssetKind
+  originalFilename String
+  mimeType         String?
+  fileSizeBytes    Int?
+  width            Int?
+  height           Int?
+  durationSeconds  Int?
+  createdAt        DateTime    @default(now())
+
+  originalUrl      String
+  local4kUrl       String?
+  webFhdUrl        String?
+
+  slides           Slide[]
+  tracks           SlideshowTrack[]
+}
+
+model Slide {
+  id                  String      @id @default(cuid())
+  slideshowId         String
+  slideshow           Slideshow   @relation(fields: [slideshowId], references: [id], onDelete: Cascade)
+  assetId             String?
+  asset               MediaAsset? @relation(fields: [assetId], references: [id], onDelete: SetNull)
+
+  order               Int
+  type                SlideType
+
+  originalFileName    String?
+  customSubtitle      String?
+  useFileNameSubtitle Boolean     @default(true)
+
+  textContent         String?
+  redirectUrl         String?
+
+  durationMs          Int?
+  transitionMs        Int?
+  cropX               Float      @default(0.5)
+  cropY               Float      @default(0.5)
+  cropZoom            Float      @default(1)
+  cropApplied         Boolean    @default(false)
+  createdAt           DateTime    @default(now())
+
+  @@unique([slideshowId, order])
+}
+
+model SlideshowTrack {
+  id          String     @id @default(cuid())
+  slideshowId String
+  slideshow   Slideshow  @relation(fields: [slideshowId], references: [id], onDelete: Cascade)
+  assetId     String
+  asset       MediaAsset @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  title       String?
+  order       Int
+
+  @@unique([slideshowId, order])
+}
+
+model SubtitlePreset {
+  userId  String @map("user_id")
+  id      String
+  name    String
+  nameKey String @map("name_key")
+  css     String
+
+  @@id([userId, id])
+  @@unique([userId, nameKey])
+  @@map("subtitle_presets")
+}

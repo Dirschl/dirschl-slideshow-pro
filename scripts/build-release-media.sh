@@ -26,10 +26,11 @@ cache="$project/dist/release-media-tools"
 sources="${SLIDESHOW_MEDIA_SOURCE_CACHE:-$cache/sources}"
 target="$cache/$platform"
 extension=
-linker_options=()
+ffmpeg_options=(--disable-autodetect --disable-debug --disable-doc --disable-ffplay
+  --enable-gpl --enable-libx264 --enable-libfreetype --enable-zlib --pkg-config-flags=--static)
 if [[ "$platform" == win32-x64 ]]; then
   extension=.exe
-  linker_options=(--extra-ldflags=-static)
+  ffmpeg_options+=(--extra-ldflags=-static)
 fi
 ffmpeg=ffmpeg-5.1.11
 freetype=freetype-2.14.3
@@ -92,8 +93,7 @@ export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
 )
 (
   cd "$work/$ffmpeg"
-  ./configure --disable-autodetect --disable-debug --disable-doc --disable-ffplay \
-    --enable-gpl --enable-libx264 --enable-libfreetype --enable-zlib --pkg-config-flags=--static "${linker_options[@]}"
+  ./configure "${ffmpeg_options[@]}"
   make -j"$jobs" ffmpeg ffprobe
 )
 

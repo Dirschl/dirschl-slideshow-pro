@@ -55,7 +55,7 @@ jobs:
             mingw-w64-x86_64-nasm mingw-w64-x86_64-zlib
 
       - name: Cache release media tools
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: dist/release-media-tools/${{ matrix.media }}
           key: media-tools-${{ matrix.os }}-${{ hashFiles('scripts/build-release-media.sh') }}

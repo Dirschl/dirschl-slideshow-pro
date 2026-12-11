@@ -94,7 +94,7 @@ export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
 (
   cd "$work/$ffmpeg"
   ./configure "${ffmpeg_options[@]}"
-  make -j"$jobs" ffmpeg ffprobe
+  make -j"$jobs" "ffmpeg$extension" "ffprobe$extension"
 )
 
 mkdir -p "$target"

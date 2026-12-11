@@ -50,7 +50,7 @@ jobs:
         with:
           msystem: MINGW64
           install: >-
-            curl git make patch xz tar gzip
+            curl diffutils git make patch xz tar gzip
             mingw-w64-x86_64-gcc mingw-w64-x86_64-pkgconf
             mingw-w64-x86_64-nasm mingw-w64-x86_64-zlib
 

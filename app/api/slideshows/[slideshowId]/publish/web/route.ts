@@ -2,6 +2,7 @@ import { prepareManagedShow } from "@/lib/managed-publish";
 import { securePublishTarget, staticPublishRestriction } from "@/lib/publish-safety";
 import { requireSessionUser } from "@/lib/route-auth";
 import { canAccessShow, getShowById } from "@/lib/slideshow-store";
+import { getShowPublishRevision } from "@/lib/show-publish-revision";
 import { publishShowToWordPress, type PublishProgress, type PublishTarget } from "@/lib/web-publish";
 
 export const runtime = "nodejs";
@@ -74,8 +75,9 @@ export async function POST(req: Request, context: RouteContext) {
           });
         }
       };
+      const publishRevision = getShowPublishRevision(show);
       const result = await publishShowToWordPress(show, target, report);
-      await send("done", { ok: true, publish: result });
+      await send("done", { ok: true, publish: result, publishRevision });
     } catch (error) {
       await send("error", { message: error instanceof Error ? error.message : "Publish failed" });
     } finally {

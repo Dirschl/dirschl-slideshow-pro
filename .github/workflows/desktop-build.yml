@@ -106,3 +106,5 @@ jobs:
             dist/*.exe
             dist/*.AppImage
             dist/*.blockmap
+            dist/*.zip
+            dist/latest*.yml

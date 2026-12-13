@@ -124,6 +124,11 @@ model Slide {
   originalFileName      String?
   customSubtitle        String?
   useFileNameSubtitle   Boolean     @default(true)
+  subtitleMode          String?
+  metadataTitle         String?
+  youtubeId             String?
+  youtubeUrl            String?
+  posterUrl             String?
 
   textContent           String?
   redirectUrl           String?

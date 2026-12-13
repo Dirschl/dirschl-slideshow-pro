@@ -218,7 +218,9 @@ test("subtitle presets survive reloads, cross projects and can be deleted", { ti
     await page.waitForSelector(dialog, { hidden: true });
     const storedShow = (await json(api + "/slideshows/" + first.id, "GET", undefined, 200)).show;
     assert.equal(storedShow.subtitleCss, sampleCss);
-    await verifyLeft(page, ".sp-subtitle");
+    const preview = await page.waitForSelector('iframe[title="CSS Test A"]');
+    const previewFrame = await preview.contentFrame();
+    await verifyLeft(previewFrame, "#sp-subtitle");
 
     const saved = (await json(api + "/subtitle-presets", "GET", undefined, 200)).presets;
     assert(saved.some(({ name, css }) => name === "Neue Vorlage" && css === sampleCss));
@@ -284,9 +286,11 @@ test("fresh desktop library opens the bundled show and keeps the decision across
     const page = await browser.newPage();
     await page.setExtraHTTPHeaders({ "Accept-Language": "de-DE" });
     await page.goto(server.url);
-    await page.waitForFunction(() => {
-      const image = document.querySelector('img[alt="Morgen am Bergsee"]');
-      const audio = document.querySelector('audio[src$="alpine-light.mp3"]');
+    const preview = await page.waitForSelector('iframe[title="Beispielshow · Ein Tag in den Alpen"]');
+    const previewFrame = await preview.contentFrame();
+    await previewFrame.waitForFunction(() => {
+      const image = document.querySelector('#sp-stage img[alt="Morgen am Bergsee"]');
+      const audio = document.querySelector('#sp-audio[src$="alpine-light.mp3"]');
       return Boolean(image?.naturalWidth && audio?.readyState >= 1 && audio?.muted);
     }, { timeout: 10000 });
     const { shows } = await json(list, "GET", undefined, 200);

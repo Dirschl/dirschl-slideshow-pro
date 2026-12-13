@@ -1,3 +1,4 @@
+import { resolveSlideSubtitle, YOUTUBE_OFFLINE_TEXT, type SubtitleMode } from "@/lib/slide-media";
 import { execFile } from "child_process";
 import { existsSync } from "fs";
 import { copyFile, mkdir, mkdtemp, rm, writeFile } from "fs/promises";
@@ -15,6 +16,10 @@ type ExportSlide = {
   type: "IMAGE" | "VIDEO" | "TEXT" | "REDIRECT";
   originalFileName?: string | null;
   customSubtitle?: string | null;
+  subtitleMode?: SubtitleMode | null;
+  metadataTitle?: string | null;
+  youtubeId?: string | null;
+  posterUrl?: string | null;
   useFileNameSubtitle?: boolean;
   textContent?: string | null;
   textLayout?: "CENTER" | "SPLIT" | "LOWER_THIRD" | "CUSTOM";
@@ -93,12 +98,6 @@ function bestVideoPath(slide: ExportSlide) {
   return publicUrlToLocalPath(preferred);
 }
 
-function normalizeLabel(raw: string) {
-  const trimmed = raw.normalize("NFC").trim();
-  if (!trimmed) return "";
-  return trimmed.replace(/\.[^./\\]+$/u, "").trim();
-}
-
 function escapeDrawText(value: string) {
   return value
     .replace(/\\/g, "\\\\")
@@ -108,18 +107,6 @@ function escapeDrawText(value: string) {
     .replace(/\[/g, "\\[")
     .replace(/]/g, "\\]")
     .replace(/\n/g, "\\n");
-}
-
-function resolveSubtitle(slide: ExportSlide) {
-  if (slide.customSubtitle && slide.customSubtitle.trim()) {
-    return slide.customSubtitle.trim();
-  }
-  if (slide.useFileNameSubtitle) {
-    return normalizeLabel(
-      slide.originalFileName || slide.asset?.originalFilename || ""
-    );
-  }
-  return "";
 }
 
 function withSubtitleFilter(
@@ -197,15 +184,20 @@ export async function exportShowTo4kVideo(show: ExportShow) {
       1,
       (Math.max(1000, Number(slide.durationMs ?? defaultMs)) || 1000) / 1000
     );
-    const subtitle = resolveSubtitle(slide);
+    const subtitle = resolveSlideSubtitle(slide);
     const clipPath = join(tempDir, `clip-${String(clipIndex).padStart(4, "0")}.mp4`);
     clipIndex += 1;
 
-    if (slide.type === "IMAGE") {
-      const imagePath = bestImagePath(slide);
+    const posterPath = slide.youtubeId && slide.posterUrl ? publicUrlToStoredPath(slide.posterUrl) : null;
+    const youtubePoster = posterPath && existsSync(posterPath) ? posterPath : null;
+    if (slide.type === "IMAGE" || youtubePoster) {
+      const imagePath = youtubePoster || bestImagePath(slide);
       if (!imagePath) continue;
+      const sizing = youtubePoster
+        ? "scale=3840:2160:force_original_aspect_ratio=increase,crop=3840:2160"
+        : "scale=3840:2160:force_original_aspect_ratio=decrease,pad=3840:2160:(ow-iw)/2:(oh-ih)/2";
       const filter = withSubtitleFilter(
-        "fps=30,scale=3840:2160:force_original_aspect_ratio=decrease,pad=3840:2160:(ow-iw)/2:(oh-ih)/2,format=yuv420p",
+        `fps=30,${sizing},format=yuv420p`,
         subtitle,
         burnInSubtitles,
         subtitleStyle,
@@ -238,7 +230,7 @@ export async function exportShowTo4kVideo(show: ExportShow) {
       if (!step.ok) {
         throw new Error(`Bild-Rendering fehlgeschlagen: ${step.stderr || "ffmpeg error"}`);
       }
-    } else if (slide.type === "TEXT") {
+    } else if (slide.type === "TEXT" || slide.youtubeId) {
       let textFilter = "";
       if (slide.textLayout === "CUSTOM" && (slide.textHtml || "").trim()) {
         const renderedPath = join(tempDir, `rendered-text-${slide.id}.png`);
@@ -289,7 +281,7 @@ export async function exportShowTo4kVideo(show: ExportShow) {
         continue;
       }
 
-      const textValue = (slide.textContent || "Textslide").trim();
+      const textValue = slide.youtubeId ? YOUTUBE_OFFLINE_TEXT : (slide.textContent || "Textslide").trim();
       const safeText = escapeDrawText(textValue);
       textFilter = withSubtitleFilter(
         `drawtext=${fontOption}text='${safeText}':fontcolor=white:fontsize=78:x=(w-text_w)/2:y=(h-text_h)/2`,

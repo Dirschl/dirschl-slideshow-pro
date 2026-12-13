@@ -1,10 +1,132 @@
+// Only the embedded YouTube frame talks to YouTube. Keep third-party scripts
+// out of the show document, which may contain private media and access tokens.
+const SlideshowYouTube = (() => {
+  const origin = "https://www.youtube-nocookie.com";
+
+  function connect(frame, videoId, notify, youtubeUrl) {
+    const id = "slideshow-" + Math.random().toString(36).slice(2);
+    let timer;
+    let playbackTimer;
+    let attempts = 0;
+    let ready = false;
+    let finished = false;
+    let hideCaptionsOnStart = false;
+
+    function send(event, payload = {}) {
+      frame.contentWindow?.postMessage(JSON.stringify({ event, ...payload, channel: "widget", id }), origin);
+    }
+    function command(func, args = []) {
+      send("command", { func, args });
+    }
+    function play() {
+      if (!ready) return;
+      clearTimeout(playbackTimer);
+      command("unMute");
+      command("playVideo");
+      // Some browser and player combinations don't dispatch onAutoplayBlocked.
+      playbackTimer = setTimeout(() => notify("waiting"), 4000);
+    }
+    function receive(event) {
+      if (event.origin !== origin || event.source !== frame.contentWindow) return;
+      let message;
+      try {
+        message = typeof event.data === "string" ? JSON.parse(event.data) : event.data;
+      } catch {
+        return;
+      }
+
+      if (!message || message.id !== id) return;
+      if (!ready && (message.event === "initialDelivery" || message.event === "onReady")) {
+        ready = true;
+        clearInterval(timer);
+        command("addEventListener", ["onStateChange"]);
+        command("addEventListener", ["onError"]);
+        command("addEventListener", ["onAutoplayBlocked"]);
+        play();
+      }
+      const state = message.event === "onStateChange" ? message.info : message.info?.playerState;
+      if (state === 0 && !finished) {
+        finished = true;
+        clearTimeout(playbackTimer);
+        notify("ended");
+      } else if (state === 1) {
+        clearTimeout(playbackTimer);
+        if (hideCaptionsOnStart) {
+          hideCaptionsOnStart = false;
+          command("setOption", ["captions", "track", {}]);
+        }
+        notify("playing");
+      } else if (state === 2) {
+        notify("paused");
+      }
+      if (message.event === "onAutoplayBlocked" || message.event === "onError") {
+        clearTimeout(playbackTimer);
+        notify(message.event === "onAutoplayBlocked" ? "blocked" : "error");
+      }
+    }
+
+    window.addEventListener("message", receive);
+    const params = new URLSearchParams({
+      enablejsapi: "1",
+      playsinline: "1",
+      controls: "0",
+      fs: "0",
+      rel: "0",
+      origin: location.origin
+    });
+    if (youtubeUrl) {
+      try {
+        const options = new URL(youtubeUrl).searchParams;
+        const captionPolicy = options.get("cc_load_policy");
+        if (captionPolicy === "0" || captionPolicy === "1") {
+          params.set("cc_load_policy", captionPolicy);
+          hideCaptionsOnStart = captionPolicy === "0";
+        }
+        const language = options.get("cc_lang_pref");
+        if (language) params.set("cc_lang_pref", language);
+      } catch {
+        // Continue with the video ID when there is no usable watch URL.
+      }
+    }
+    frame.src = origin + "/embed/" + videoId + "?" + params;
+    timer = setInterval(() => {
+      if (++attempts > 40) {
+        clearInterval(timer);
+        notify("error");
+        return;
+      }
+      send("listening");
+    }, 250);
+
+    return {
+      play,
+      pause() {
+        clearTimeout(playbackTimer);
+        command("pauseVideo");
+      },
+      disconnect() {
+        clearInterval(timer);
+        clearTimeout(playbackTimer);
+        window.removeEventListener("message", receive);
+      }
+    };
+  }
+
+  return { connect };
+})();
+
+window.SlideshowYouTube = SlideshowYouTube;
+
 (() => {
-  const data = JSON.parse(document.getElementById("sp-data").textContent);
+  const source = document.getElementById("sp-data");
+  if (!source) return;
+  const data = JSON.parse(source.textContent);
   const root = document.getElementById("sp-root");
   const stage = document.getElementById("sp-stage");
   const subtitle = document.getElementById("sp-subtitle");
   if (data.subtitleStyle) Object.assign(subtitle.style, data.subtitleStyle);
   const audio = document.getElementById("sp-audio");
+  const actions = document.getElementById("sp-actions");
   const muteButton = document.getElementById("sp-mute");
   const shareButton = document.getElementById("sp-share");
   const downloadButton = document.getElementById("sp-download");
@@ -15,6 +137,12 @@
   const galleryStatus = document.getElementById("sp-gallery-status");
   const strip = document.getElementById("sp-strip");
   const stripTrack = document.getElementById("sp-strip-track");
+  const videoControls = document.getElementById("sp-video-controls");
+  const videoPlay = document.getElementById("sp-video-play");
+  const videoPosition = document.getElementById("sp-video-position");
+  const videoTime = document.getElementById("sp-video-time");
+  const videoMute = document.getElementById("sp-video-mute");
+  const videoGallery = document.getElementById("sp-video-gallery");
   const params = new URLSearchParams(location.search);
   const embedGrant = new URLSearchParams(location.hash.slice(1));
   const fit = params.get("fit") === "cover" ? "cover" : "contain";
@@ -175,6 +303,7 @@
   const fullReady = new Set();
   let index = 0;
   let timer = null;
+  let subtitleTimer = null;
   let controlsTimer = null;
   let settleTimer = null;
   let stripHideTimer = null;
@@ -186,8 +315,10 @@
   let galleryOpen = false;
   let track = 0;
   let muted = !!data.mutedByDefault;
-  let touchX = 0;
-  let touchY = 0;
+  let videoControlsTimer = null;
+  let videoPositionPointer = null;
+  let videoMuted = muted;
+  let videoVolume = 1;
   let suppressGalleryUntil = 0;
   let activeNode = null;
   let renderVersion = 0;
@@ -451,9 +582,115 @@
 
   function revealControls() {
     root.classList.remove("sp-controls-hidden");
-    if (controlsTimer) clearTimeout(controlsTimer);
-    if (!galleryOpen) controlsTimer = setTimeout(() => root.classList.add("sp-controls-hidden"), 1800);
+    clearTimeout(controlsTimer);
+    controlsTimer = galleryOpen ? null : setTimeout(() => {
+      controlsTimer = null;
+      root.classList.add("sp-controls-hidden");
+      if (actions?.contains(document.activeElement)) root.focus({ preventScroll: true });
+    }, 1800);
   }
+
+  function activeVideo() {
+    return activeNode?.tagName === "VIDEO" ? activeNode : null;
+  }
+
+  function clockLabel(time) {
+    const seconds = Number.isFinite(time) ? Math.floor(time) : 0;
+    return Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
+  }
+
+  function updateVideoControls() {
+    const video = activeVideo();
+    if (!video || !videoControls) return;
+    const duration = Number.isFinite(video.duration) ? video.duration : 0;
+    videoPosition.disabled = !duration;
+    videoPosition.max = String(duration);
+    videoPosition.value = String(video.currentTime);
+    videoTime.textContent = clockLabel(video.currentTime) + " / " + clockLabel(duration);
+    videoPlay.textContent = video.paused ? "▶" : "❚❚";
+    videoPlay.setAttribute("aria-label", video.paused ? "Video abspielen" : "Video pausieren");
+    videoMute.textContent = video.muted || video.volume === 0 ? "🔇" : "🔊";
+    videoMute.setAttribute("aria-label", video.muted || video.volume === 0 ? "Videoton einschalten" : "Videoton ausschalten");
+  }
+
+  function hideVideoControls() {
+    clearTimeout(videoControlsTimer);
+    videoControlsTimer = null;
+    videoPositionPointer = null;
+    const hadFocus = videoControls?.contains(document.activeElement);
+    videoControls?.classList.add("sp-hidden");
+    root.classList.remove("sp-video-ui");
+    if (hadFocus) root.focus({ preventScroll: true });
+  }
+
+  function restartVideoControlsTimer() {
+    clearTimeout(videoControlsTimer);
+    videoControlsTimer = videoPositionPointer === null
+      ? setTimeout(hideVideoControls, 3000)
+      : null;
+  }
+
+  function revealVideoControls() {
+    if (!videoControls || !activeVideo() || galleryOpen) return;
+    videoControls.classList.remove("sp-hidden");
+    root.classList.add("sp-video-ui");
+    // The filmstrip is for changing slides. Give the video controls the space
+    // as soon as the viewer starts interacting with the video itself.
+    strip?.classList.add("sp-hidden");
+    updateVideoControls();
+    revealControls();
+    restartVideoControlsTimer();
+  }
+
+  function activateStage() {
+    if (activeVideo() && videoControls?.classList.contains("sp-hidden")) {
+      revealVideoControls();
+      return;
+    }
+    openGallery(false);
+  }
+
+  function playVideo(video) {
+    video.play().catch((error) => {
+      // Browsers may block autoplay with sound before a viewer gesture.
+      if (error.name !== "NotAllowedError" || video !== activeNode || paused || scrubbing || video.muted) return;
+      video.muted = true;
+      video.play().catch(() => {});
+    });
+  }
+
+  videoPosition?.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0 || !event.isPrimary) return;
+    videoPosition.setPointerCapture(event.pointerId);
+    videoPositionPointer = event.pointerId;
+    restartVideoControlsTimer();
+  });
+  const releaseVideoPosition = (event) => {
+    if (videoPositionPointer === null || (event.pointerId !== undefined && event.pointerId !== videoPositionPointer)) return;
+    videoPositionPointer = null;
+    restartVideoControlsTimer();
+  };
+  window.addEventListener("pointerup", releaseVideoPosition, true);
+  window.addEventListener("pointercancel", releaseVideoPosition, true);
+  window.addEventListener("blur", releaseVideoPosition);
+  videoPosition?.addEventListener("lostpointercapture", releaseVideoPosition);
+  videoControls?.addEventListener("pointerdown", revealVideoControls);
+  videoControls?.addEventListener("focusin", revealVideoControls);
+  videoControls?.addEventListener("keydown", revealVideoControls);
+  videoPlay?.addEventListener("click", togglePause);
+  videoPosition?.addEventListener("input", () => {
+    const video = activeVideo();
+    if (video) video.currentTime = Number(videoPosition.value);
+  });
+  videoMute?.addEventListener("click", () => {
+    const video = activeVideo();
+    if (!video) return;
+    videoMuted = !(video.muted || video.volume === 0);
+    if (!videoMuted && videoVolume === 0) videoVolume = 0.5;
+    video.volume = videoVolume;
+    video.muted = videoMuted;
+  });
+  videoGallery?.addEventListener("click", () => openGallery(true));
 
   function label(slide) {
     return slide.subtitle || "";
@@ -461,7 +698,7 @@
 
   function schedule(ms) {
     clear();
-    if (!paused && !scrubbing && data.slides.length > 1) {
+    if (!paused && !scrubbing && data.slides.length > 1 && data.slides[index]?.type !== "VIDEO") {
       timer = setTimeout(() => go(1, { scrub: false }), Math.max(1000, ms || data.defaultSlideMs));
     }
   }
@@ -509,6 +746,88 @@
     return normalizedIndex(slideIndex) + ":" + quality;
   }
 
+  let youtubeVisible = typeof IntersectionObserver === "undefined";
+  let youtubeConnection;
+  function playYouTube(node, slide, manual = false) {
+    if (!node || !slide?.youtubeId || node.querySelector(".sp-youtube-frame")) return;
+    audio.pause();
+    const frame = document.createElement("iframe");
+    frame.className = "sp-youtube-frame";
+    frame.title = slide.subtitle || "YouTube";
+    frame.referrerPolicy = "origin";
+    frame.allow = "autoplay; encrypted-media; picture-in-picture; fullscreen";
+    frame.allowFullscreen = true;
+    const start = node.querySelector(".sp-youtube-start");
+    if (start) start.hidden = true;
+    node.appendChild(frame);
+    youtubeConnection = SlideshowYouTube.connect(frame, slide.youtubeId, (state) => {
+      if (node !== activeNode || !node.contains(frame)) return;
+      if (state === "blocked" && !manual) {
+        node.dataset.youtubeBlocked = "true";
+        stopYouTube(node);
+        return;
+      }
+      if (state === "ended" && !paused && !galleryOpen && !scrubbing) {
+        stopYouTube(node);
+        go(1, { scrub: false });
+      }
+    }, slide.youtubeUrl);
+  }
+
+  function startVisibleYouTube() {
+    const slide = data.slides[index];
+    if (slide?.youtubeId && activeNode?.dataset.youtubeId === slide.youtubeId &&
+        !activeNode.dataset.youtubeBlocked && !paused && !scrubbing && !galleryOpen && !document.hidden && youtubeVisible) {
+      playYouTube(activeNode, slide);
+    }
+  }
+
+  function makeYouTubeSlide(slide) {
+    const wrap = document.createElement("div");
+    wrap.className = "sp-media sp-slide-wrap";
+    wrap.dataset.youtubeId = slide.youtubeId;
+    if (slide.thumb) {
+      const poster = document.createElement("img");
+      poster.src = slide.thumb;
+      poster.alt = "";
+      poster.className = "sp-image sp-youtube-poster";
+      wrap.appendChild(poster);
+    }
+
+    const start = document.createElement("button");
+    start.className = "sp-youtube-start";
+    start.type = "button";
+    start.dataset.youtubeControl = "";
+    start.setAttribute("aria-label", "YouTube-Video mit Ton starten");
+    start.appendChild(document.createElement("span")).textContent = "▶";
+    start.onclick = () => {
+      if (wrap !== activeNode || galleryOpen) return;
+      paused = false;
+      playYouTube(wrap, slide, true);
+    };
+    wrap.appendChild(start);
+    return wrap;
+  }
+
+  function stopYouTube(node) {
+    const frame = node?.querySelector(".sp-youtube-frame");
+    if (!frame) return;
+    youtubeConnection?.disconnect();
+    youtubeConnection = undefined;
+    frame.remove();
+    const start = node.querySelector(".sp-youtube-start");
+    if (start) start.hidden = false;
+  }
+
+  if (typeof IntersectionObserver !== "undefined" && data.slides.some((slide) => slide.youtubeId)) {
+    const youtubeObserver = new IntersectionObserver(([entry]) => {
+      youtubeVisible = entry.isIntersecting && entry.intersectionRatio > 0.5;
+      if (youtubeVisible) startVisibleYouTube();
+    }, { threshold: [0.5, 0.51] });
+    youtubeObserver.observe(stage);
+    document.addEventListener("visibilitychange", startVisibleYouTube);
+  }
+
   function prepareSlideAt(slideIndex, quality) {
     const preparedIndex = normalizedIndex(slideIndex);
     const key = cacheKey(preparedIndex, quality);
@@ -517,9 +836,9 @@
     const promise = new Promise((resolve) => {
       if (slide.type === "IMAGE") {
         const image = document.createElement("img");
-        image.alt = label(slide);
+        image.alt = slide.alt || label(slide);
         image.className = "sp-image";
-        image.style.objectFit = fit;
+        image.style.objectFit = slide.fit === "cover" ? "cover" : fit;
         image.decoding = "async";
         const useThumb = quality === "thumb" && slide.thumb;
         if (!useThumb && slide.srcSet) {
@@ -532,19 +851,26 @@
           const wrap = document.createElement("div");
           wrap.className = "sp-media sp-slide-wrap";
           wrap.dataset.quality = useThumb ? "thumb" : "full";
-          if (!useThumb) attachBlur(wrap, slide);
+          if (!useThumb && slide.fit !== "cover") attachBlur(wrap, slide);
           wrap.appendChild(image);
           attachWatermark(wrap);
           resolve(wrap);
         });
+      } else if (slide.type === "VIDEO" && /^[\w-]{11}$/.test(slide.youtubeId || "")) {
+        resolve(makeYouTubeSlide(slide));
       } else if (slide.type === "VIDEO") {
         const node = document.createElement("video");
         node.src = slide.src;
+        if (slide.thumb) node.poster = slide.thumb;
         node.className = "sp-media sp-video";
         node.style.objectFit = fit;
         node.playsInline = true;
         node.muted = true;
         node.preload = "auto";
+        if (slide.thumb) {
+          resolve(node);
+          return;
+        }
         let finished = false;
         const finish = () => {
           if (finished) return;
@@ -673,7 +999,6 @@
         beginScrub();
         index = slideIndex;
         render();
-        revealControls();
       };
       stripTrack.appendChild(btn);
     });
@@ -710,21 +1035,27 @@
     }
     paused = true;
     clear();
+    activeVideo()?.pause();
+    stopYouTube(activeNode);
+    audio.pause();
+    hideVideoControls();
     useThumbPreview = true;
     if (strip) strip.classList.remove("sp-hidden");
-    root.classList.remove("sp-controls-hidden");
+    revealControls();
     settleTimer = setTimeout(() => {
       useThumbPreview = false;
       settleTimer = null;
+      scrubbing = false;
+      paused = pausedBeforeScrub;
       render({ upgrade: true });
-      stripHideTimer = setTimeout(() => {
-        scrubbing = false;
-        if (strip) strip.classList.add("sp-hidden");
-        paused = pausedBeforeScrub;
-        if (!paused) schedule(data.slides[index]?.durationMs);
-        telemetry?.refresh();
-        stripHideTimer = null;
-      }, STRIP_HIDE_MS);
+      if (data.slides[index]?.type === "VIDEO") {
+        strip?.classList.add("sp-hidden");
+      } else {
+        stripHideTimer = setTimeout(() => {
+          strip?.classList.add("sp-hidden");
+          stripHideTimer = null;
+        }, STRIP_HIDE_MS);
+      }
     }, SETTLE_MS);
   }
 
@@ -738,6 +1069,12 @@
     const node = await prepareSlideAt(slideIndex, quality);
     if (version !== renderVersion || slideIndex !== index) return;
     const previous = activeNode;
+    if (previous !== node) {
+      if (previous?.tagName === "VIDEO") previous.pause();
+      hideVideoControls();
+      stopYouTube(previous);
+      if (previous?.dataset.youtubeBlocked) delete previous.dataset.youtubeBlocked;
+    }
     const transitionMs = Math.max(0, Number(slide.transitionMs ?? data.transitionMs) || 700);
     const upgrading = !!(options && options.upgrade);
     const blockSoft = isFullscreenActive() || Date.now() < softBlockUntil;
@@ -750,9 +1087,20 @@
       slide.type !== "VIDEO" &&
       !blockSoft;
     if (node.tagName === "VIDEO") {
-      node.autoplay = !paused;
-      node.onended = () => go(1, { scrub: false });
-      node.onplaying = () => telemetry?.refresh();
+      if (previous !== node) {
+        node.currentTime = 0;
+        node.muted = videoMuted;
+        node.volume = videoVolume;
+      }
+      node.onended = () => {
+        if (node !== activeNode || paused || scrubbing) return;
+        go(1, { scrub: false });
+      };
+      node.onplaying = () => { telemetry?.refresh(); updateVideoControls(); };
+      node.onpause = updateVideoControls;
+      node.onloadedmetadata = updateVideoControls;
+      node.ontimeupdate = updateVideoControls;
+      node.onvolumechange = updateVideoControls;
     }
     if (useSoft) {
       node.classList.remove("ready");
@@ -784,16 +1132,28 @@
       });
     }
     activeNode = node;
+    startVisibleYouTube();
     telemetry?.slide(slideIndex, slide.type, node, () => ({
       onStage: !galleryOpen && activeNode === node,
       playing: !paused && !scrubbing && (node.tagName !== "VIDEO" || !node.paused)
     }));
-    if (node.tagName === "VIDEO" && !paused) node.play().catch(() => {});
-    subtitle.textContent = data.subtitlesEnabled ? label(slide) : "";
-    subtitle.classList.toggle("sp-hidden", !subtitle.textContent);
+    if (node.tagName === "VIDEO") {
+      if (!paused) playVideo(node);
+      updateVideoControls();
+    }
+    syncMusic();
+    if (previous !== node) {
+      clearTimeout(subtitleTimer);
+      subtitle.textContent = data.subtitlesEnabled ? label(slide) : "";
+      subtitle.classList.toggle("sp-hidden", !subtitle.textContent);
+      if (slide.type === "VIDEO" && subtitle.textContent) {
+        const displayMs = Math.max(1000, Number(slide.durationMs ?? data.defaultSlideMs) || 5000);
+        subtitleTimer = setTimeout(() => subtitle.classList.add("sp-hidden"), displayMs);
+      }
+    }
     updateDownloadButton();
     updateStrip();
-    if ((slide.type !== "VIDEO" || slide.durationMs) && !scrubbing) schedule(slide.durationMs);
+    schedule(slide.durationMs);
     preloadAround();
   }
 
@@ -813,8 +1173,17 @@
     render();
   }
 
+  function syncMusic() {
+    if (!audioEnabled || !data.tracks.length || paused || galleryOpen || data.slides[index]?.type === "VIDEO") {
+      audio.pause();
+      return;
+    }
+    if (!audio.src) playTrack();
+    else if (audio.paused) audio.play().catch(() => {});
+  }
+
   function playTrack() {
-    if (!audioEnabled || !data.tracks.length) return;
+    if (!audioEnabled || !data.tracks.length || paused || data.slides[index]?.type === "VIDEO") return;
     audio.src = data.tracks[track].src;
     audio.muted = muted;
     audio.play().catch(() => {});
@@ -825,7 +1194,7 @@
   }
 
   function changeTrack(delta) {
-    if (!audioEnabled || !data.tracks.length) return;
+    if (!audioEnabled || !data.tracks.length || data.slides[index]?.type === "VIDEO") return;
     track = (track + delta + data.tracks.length) % data.tracks.length;
     playTrack();
   }
@@ -836,19 +1205,26 @@
   }
 
   function togglePause() {
+    if (scrubbing) {
+      pausedBeforeScrub = !pausedBeforeScrub;
+      return;
+    }
     paused = !paused;
     telemetry?.refresh();
-    const video = stage.querySelector("video");
+    const video = activeVideo();
     if (video) {
       if (paused) video.pause();
-      else video.play().catch(() => {});
+      else playVideo(video);
     }
-    if (paused) clear();
-    else {
-      if (!audio.src) playTrack();
-      else audio.play().catch(() => {});
-      if (!video) schedule(data.slides[index]?.durationMs);
+    if (paused) {
+      clear();
+      youtubeConnection?.pause();
+    } else {
+      if (youtubeConnection) youtubeConnection.play();
+      else startVisibleYouTube();
+      schedule(data.slides[index]?.durationMs);
     }
+    syncMusic();
   }
 
   function buildGallery() {
@@ -946,7 +1322,12 @@
     if (!force && Date.now() < suppressGalleryUntil) return;
     const slide = data.slides[index];
     if (!force && (!slide || (slide.type !== "IMAGE" && slide.type !== "VIDEO"))) return;
-    pausedBeforeGallery = paused;
+    pausedBeforeGallery = scrubbing ? pausedBeforeScrub : paused;
+    clearScrubTimers();
+    scrubbing = false;
+    useThumbPreview = false;
+    strip?.classList.add("sp-hidden");
+    hideVideoControls();
     galleryOpen = true;
     telemetry?.record("gallery_open");
     paused = true;
@@ -954,10 +1335,11 @@
     clear();
     const video = stage.querySelector("video");
     if (video) video.pause();
+    stopYouTube(activeNode);
     audio.pause();
     buildGallery();
     gallery.classList.remove("sp-hidden");
-    root.classList.remove("sp-controls-hidden");
+    revealControls();
   }
 
   function closeGallery() {
@@ -965,7 +1347,6 @@
     gallery.classList.add("sp-hidden");
     paused = pausedBeforeGallery;
     render();
-    if (!paused && audio.src) audio.play().catch(() => {});
     revealControls();
   }
 
@@ -1254,6 +1635,10 @@
 
   async function shareShow() {
     if (!shareEnabled || !shareButton) return;
+    if (data.editor && window.parent !== window) {
+      window.parent.postMessage({ type: "slideshow-pro-editor-share" }, location.origin);
+      return;
+    }
     const shareUrl = shareUrlForClipboard();
     const shareData = {
       title: data.seoTitle || data.title || document.title,
@@ -1342,7 +1727,7 @@
   stage.addEventListener(
     "pointerdown",
     (event) => {
-      if (galleryOpen || event.button !== 0) return;
+      if (galleryOpen || !event.isPrimary || event.button !== 0 || event.target.closest("a, button, input, [data-youtube-control]")) return;
       pointerActive = true;
       pointerMoved = false;
       pointerX = event.clientX;
@@ -1368,7 +1753,7 @@
       const absX = Math.abs(dx);
       const absY = Math.abs(dy);
       if (Math.max(absX, absY) < 48) {
-        if (!pointerMoved) openGallery(false);
+        if (!pointerMoved) activateStage();
         return;
       }
       suppressGalleryUntil = Date.now() + 600;
@@ -1381,42 +1766,35 @@
   stage.addEventListener("pointercancel", () => {
     pointerActive = false;
   });
-  stage.addEventListener(
-    "touchstart",
-    (event) => {
-      const touch = event.touches[0];
-      if (!touch || galleryOpen) return;
-      touchX = touch.clientX;
-      touchY = touch.clientY;
-    },
-    { passive: true }
-  );
-  stage.addEventListener(
-    "touchend",
-    (event) => {
-      const touch = event.changedTouches[0];
-      if (!touch || galleryOpen) return;
-      const dx = touch.clientX - touchX;
-      const dy = touch.clientY - touchY;
-      if (Math.max(Math.abs(dx), Math.abs(dy)) < 48) return;
-      suppressGalleryUntil = Date.now() + 600;
-      if (Math.abs(dx) >= Math.abs(dy)) go(dx < 0 ? 1 : -1, { scrub: true });
-      else changeTrack(dy < 0 ? 1 : -1);
-      revealControls();
-    },
-    { passive: true }
-  );
-  root.addEventListener("pointermove", revealControls);
+  let lastPointerPosition;
+  root.addEventListener("pointermove", (event) => {
+    if (event.buttons === 0) releaseVideoPosition(event);
+    // A media frame can be replaced under a stationary pointer.
+    const { screenX, screenY } = event;
+    if (lastPointerPosition?.screenX === screenX && lastPointerPosition.screenY === screenY) return;
+    lastPointerPosition = { screenX, screenY };
+    if (root.classList.contains("sp-video-ui")) restartVideoControlsTimer();
+    revealControls();
+  });
   root.addEventListener("pointerdown", revealControls);
-  root.addEventListener(
-    "pointerdown",
-    () => {
-      if (!data.tracks.length) return;
-      if (!audio.src) playTrack();
-      else audio.play().catch(() => {});
-    },
-    { once: true }
-  );
+  actions?.addEventListener("focusin", revealControls);
+  actions?.addEventListener("keydown", revealControls);
+  root.addEventListener("pointerdown", syncMusic, { once: true });
+  if (data.editor) window.addEventListener("message", (event) => {
+    if (event.source !== window.parent || event.origin !== location.origin ||
+        event.data?.type !== "slideshow-pro-editor-slide") return;
+    const target = data.slides.findIndex((slide) => slide.id === event.data.id);
+    if (target < 0) return;
+    if (event.data.focus) root.focus({ preventScroll: true });
+    if (galleryOpen) {
+      galleryOpen = false;
+      gallery.classList.add("sp-hidden");
+      paused = pausedBeforeGallery;
+    }
+    beginScrub();
+    index = target;
+    render();
+  });
   window.addEventListener("keydown", (event) => {
     if (galleryOpen) {
       if (event.key === "Escape") closeGallery();
@@ -1426,6 +1804,9 @@
       setCssFullscreen(false);
       return;
     }
+    if (data.editor && data.keyboardEnabled === false) return;
+    if (event.ctrlKey || event.metaKey || event.altKey || event.target.closest?.("input, textarea, select, [contenteditable=true]")) return;
+    if (event.target.closest?.("button, a") && event.key === " ") return;
     if (event.key === "ArrowLeft") {
       event.preventDefault();
       go(-1, { scrub: true });
@@ -1434,17 +1815,34 @@
       event.preventDefault();
       go(1, { scrub: true });
     }
-    if (event.key === "ArrowUp") changeTrack(1);
-    if (event.key === "ArrowDown") changeTrack(-1);
+    if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+      event.preventDefault();
+      const direction = event.key === "ArrowUp" ? 1 : -1;
+      const video = activeVideo();
+      if (video) {
+        videoVolume = Math.max(0, Math.min(1, videoVolume + direction * 0.1));
+        videoMuted = (direction < 0 && video.muted) || videoVolume === 0;
+        video.volume = videoVolume;
+        video.muted = videoMuted;
+        revealVideoControls();
+      } else {
+        changeTrack(direction);
+      }
+    }
     if (event.key === " ") {
       event.preventDefault();
       togglePause();
     }
     if (event.key.toLowerCase() === "m") {
+      if (activeVideo() && videoMute) {
+        videoMute.click();
+        revealVideoControls();
+        return;
+      }
       if (!audioEnabled) return;
       muted = !muted;
       audio.muted = muted;
-      updateMuteButton();
+        updateMuteButton();
     }
     if (event.key.toLowerCase() === "f") fullscreenButton.click();
   });
@@ -1463,7 +1861,7 @@
     updateFullscreenButton();
     render();
     revealControls();
-    if (!paused && audioEnabled && data.tracks.length) playTrack();
+    syncMusic();
     if (params.get("downloadAll") === "1" && !verifiedDownloads && client && data.downloadsEnabled) {
       openGallery(true);
       galleryStatus.classList.remove("sp-hidden");

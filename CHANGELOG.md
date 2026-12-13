@@ -1,5 +1,14 @@
 # Änderungen
 
+## 0.1.63
+
+- Die Desktop-App sucht auf GitHub nach Updates und kann sie nach abgeschlossenen Vorgängen installieren.
+- Die Show-Liste lässt sich durchsuchen. Beim Start und nach der Show-Auswahl erhält der Player den Tastaturfokus.
+- Video-Folien unterstützen eigene Vorschaubilder, nachträglich editierbare YouTube-Links und ein automatisches Ausblenden der Steuerung.
+- Die Anzeigedauer einer Folie steuert die Sichtbarkeit ihres Videountertitels. Die native YouTube-Spur lässt sich mit `cc_load_policy=0` zum Start abwählen.
+- Die Online- und Upload-Buttons zeigen ausstehende Änderungen an. Die App merkt sich den zuletzt vollständig veröffentlichten Stand.
+- Das Einfüge-Menü hat den Eintrag „Abbrechen“. Klicks setzen die Folienauswahl, die beim Ziehen erhalten bleibt.
+
 ## 0.1.62
 
 - Lokale Beispielshow mit drei Bildern und Musik, vollständig offline verwendbar.

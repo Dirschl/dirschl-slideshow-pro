@@ -1,4 +1,4 @@
-const { app, BrowserWindow, shell } = require("electron");
+const { app, BrowserWindow, dialog, Menu, shell } = require("electron");
 const { spawn } = require("child_process");
 const fs = require("fs");
 const net = require("net");
@@ -160,6 +160,36 @@ function createWindow(startUrl) {
   if (isDev) {
     mainWindow.webContents.openDevTools({ mode: "detach" });
   }
+  return mainWindow;
+}
+
+function startDesktopUpdates(window, startUrl) {
+  if (!app.isPackaged || !fs.existsSync(path.join(process.resourcesPath, "app-update.yml"))) return;
+  if (process.platform === "linux" && !process.env.APPIMAGE) return;
+
+  const { autoUpdater } = require("electron-updater");
+  const { createDesktopUpdates } = require("./desktop-updates");
+  const updates = createDesktopUpdates({
+    app,
+    dialog,
+    updater: autoUpdater,
+    getWindow: () => BrowserWindow.getAllWindows()[0],
+    webRequest: window.webContents.session.webRequest,
+    origin: new URL(startUrl).origin
+  });
+
+  const menu = Menu.getApplicationMenu();
+  const target = process.platform === "darwin" ? menu?.items[0] : menu?.items.find((item) => item.role === "help");
+  if (target?.submenu) {
+    const { MenuItem } = require("electron");
+    target.submenu.insert(process.platform === "darwin" ? 1 : 0, new MenuItem({
+      label: updates.menuLabel,
+      click: () => void updates.check(true)
+    }));
+    Menu.setApplicationMenu(menu);
+  }
+
+  window.webContents.once("did-finish-load", updates.start);
 }
 
 app.whenReady().then(async () => {
@@ -171,7 +201,8 @@ app.whenReady().then(async () => {
       app.dock.setIcon(iconPath);
     }
     resolvedStartUrl = await ensureStartUrl();
-    createWindow(resolvedStartUrl);
+    const window = createWindow(resolvedStartUrl);
+    startDesktopUpdates(window, resolvedStartUrl);
   } catch (error) {
     // eslint-disable-next-line no-console
     console.error("[electron] Failed to start app", error);

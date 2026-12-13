@@ -85,7 +85,7 @@ export async function rewriteSlideDerivativesForTitle(
 ): Promise<{
   local4kUrl: string;
   webFhdUrl: string;
-  thumb240Url: string;
+  thumb240Url: string | null;
   storageSlug: string;
 } | null> {
   if (slide.type !== "IMAGE" && slide.type !== "VIDEO") return null;
@@ -115,28 +115,28 @@ export async function rewriteSlideDerivativesForTitle(
     : null;
 
   // Prefer renaming existing derivatives (fast). Fall back to rebuilding from original.
+  const isImage = slide.type === "IMAGE";
   const canReuse =
     previousLocal4k &&
     previousFhd &&
-    previousThumb &&
+    (previousThumb || !isImage) &&
     previousLocal4k !== originalPath &&
     !basename(previousLocal4k).includes("-crop-4k");
 
-  if (canReuse && previousLocal4k && previousFhd && previousThumb) {
+  if (canReuse && previousLocal4k && previousFhd) {
     await moveOrCopy(previousLocal4k, local4kPath);
     await moveOrCopy(previousFhd, webFhdPath);
-    await moveOrCopy(previousThumb, thumb240Path);
-  } else if (slide.type === "IMAGE") {
+    if (isImage && previousThumb) await moveOrCopy(previousThumb, thumb240Path);
+  } else if (isImage) {
     await buildImageDerivatives(originalPath, local4kPath, webFhdPath, thumb240Path);
   } else {
     await copyFile(originalPath, local4kPath);
     await copyFile(originalPath, webFhdPath);
-    await copyFile(originalPath, thumb240Path);
   }
 
   let local4kUrl = toPublicPath(local4kPath) || stripQuery(originalUrl);
   const webFhdUrl = toPublicPath(webFhdPath) || local4kUrl;
-  const thumb240Url = toPublicPath(thumb240Path) || local4kUrl;
+  const thumb240Url = isImage ? toPublicPath(thumb240Path) || local4kUrl : null;
 
   if (slide.type === "IMAGE" && slide.cropApplied) {
     const cropped = await renderImageCrop4k({
@@ -152,7 +152,7 @@ export async function rewriteSlideDerivativesForTitle(
   }
 
   const keep = new Set(
-    [local4kPath, webFhdPath, thumb240Path, publicUrlToStoredPath(stripQuery(local4kUrl)), originalPath]
+    [local4kPath, webFhdPath, isImage ? thumb240Path : null, publicUrlToStoredPath(stripQuery(local4kUrl)), originalPath]
       .filter(Boolean)
       .map((path) => String(path))
   );
@@ -167,7 +167,7 @@ export async function rewriteSlideDerivativesForTitle(
   const files = await listFilesRecursive(targetDir);
   const referenced = new Set(
     [local4kUrl, webFhdUrl, thumb240Url, originalUrl]
-      .map((url) => publicUrlToStoredPath(stripQuery(url)))
+      .map((url) => url && publicUrlToStoredPath(stripQuery(url)))
       .filter(Boolean)
       .map((path) => String(path))
   );
@@ -234,7 +234,8 @@ export async function cleanupOrphanDerivatives(showId: string) {
       slide.asset?.originalUrl,
       slide.asset?.local4kUrl,
       slide.asset?.webFhdUrl,
-      slide.asset?.thumb240Url
+      slide.asset?.thumb240Url,
+      slide.posterUrl
     ];
     for (const url of urls) {
       if (!url) continue;

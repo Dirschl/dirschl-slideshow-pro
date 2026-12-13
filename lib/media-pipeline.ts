@@ -1,3 +1,4 @@
+import { makeVideoPoster } from "@/lib/video-poster";
 import { scaleJpeg } from "@/lib/image-tools";
 import { randomUUID } from "crypto";
 import { access, copyFile, mkdir, stat, writeFile } from "fs/promises";
@@ -314,10 +315,8 @@ export async function processUploadedAsset(input: {
     await copyFile(originalPath, local4kPath);
     if (fast) {
       await copyFile(originalPath, webFhdPath);
-      await copyFile(originalPath, thumb240Path);
     } else {
       await buildVideoDerivative(originalPath, webFhdPath, 1920);
-      await copyFile(originalPath, thumb240Path);
     }
   } else if (!isAudio) {
     await copyFile(originalPath, local4kPath);
@@ -347,7 +346,9 @@ export async function processUploadedAsset(input: {
     originalUrl,
     local4kUrl,
     webFhdUrl,
-    thumb240Url,
+    thumb240Url: isVideo ? undefined : thumb240Url,
+    posterUrl: isVideo ? await makeVideoPoster(input.showId, { videoPath: originalPath, seconds: 0.5 })
+      || await makeVideoPoster(input.showId, { videoPath: originalPath }) : null,
     audioTitle: audioMeta?.title || null,
     audioArtist: audioMeta?.artist || null,
     audioCoverUrl: audioMeta?.coverUrl || null,

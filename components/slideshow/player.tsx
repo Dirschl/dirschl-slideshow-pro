@@ -1,6 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type TouchEvent as ReactTouchEvent } from "react";
+import Script from "next/script";
+import {
+  useCallback, useEffect, useMemo, useRef, useState,
+  type PointerEvent as ReactPointerEvent, type Ref, type TouchEvent as ReactTouchEvent
+} from "react";
 import { useLocale } from "@/components/locale-provider";
 import { withBrandDefaults } from "@/lib/brand-defaults";
 import {
@@ -8,6 +12,7 @@ import {
   downloadOriginalsToFolder,
   isEmbeddedFrame
 } from "@/lib/bulk-original-download";
+import { resolveSlideSubtitle, type SubtitleMode } from "@/lib/slide-media";
 import { resolveSubtitleRenderStyle, subtitleStyleToReactStyle } from "@/lib/subtitle-style";
 import { ensureTextBlocks, renderTextBlocksHtml, type TextBlock } from "@/lib/text-blocks";
 
@@ -24,6 +29,11 @@ type Slide = {
   type: "IMAGE" | "VIDEO" | "TEXT" | "REDIRECT";
   originalFileName?: string | null;
   customSubtitle: string | null;
+  subtitleMode?: SubtitleMode | null;
+  metadataTitle?: string | null;
+  youtubeId?: string | null;
+  youtubeUrl?: string | null;
+  posterUrl?: string | null;
   useFileNameSubtitle: boolean;
   textContent: string | null;
   textLayout?: "CENTER" | "SPLIT" | "LOWER_THIRD" | "CUSTOM";
@@ -122,12 +132,58 @@ export function SlideshowPlayer({
   const [showThumbnailPanel, setShowThumbnailPanel] = useState(false);
   const [showFilmstrip, setShowFilmstrip] = useState(false);
   const [useThumbPreview, setUseThumbPreview] = useState(false);
-  const [controlsVisible, setControlsVisible] = useState(true);
+  const [controlsVisible, setControlsVisible] = useState(false);
   const [bulkDownloadStatus, setBulkDownloadStatus] = useState<string | null>(null);
   const [bulkDownloadBusy, setBulkDownloadBusy] = useState(false);
+  const [videoControlsOpen, setVideoControlsOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const actionsRef = useRef<HTMLDivElement | null>(null);
+  const videoControlsRef = useRef<HTMLDivElement | null>(null);
+  const lastPointerPosition = useRef<{ screenX: number; screenY: number } | null>(null);
+  const videoControlsTimer = useRef<number | null>(null);
+  const videoPositionPointer = useRef<number | null>(null);
+  const hideVideoControls = useCallback(() => {
+    if (videoControlsTimer.current !== null) window.clearTimeout(videoControlsTimer.current);
+    videoControlsTimer.current = null;
+    videoPositionPointer.current = null;
+    setVideoControlsOpen(false);
+    if (videoControlsRef.current?.contains(document.activeElement)) {
+      containerRef.current?.focus({ preventScroll: true });
+    }
+  }, []);
+  const revealVideoControls = useCallback(() => {
+    setVideoControlsOpen(true);
+    if (videoControlsTimer.current !== null) window.clearTimeout(videoControlsTimer.current);
+    videoControlsTimer.current = videoPositionPointer.current === null
+      ? window.setTimeout(hideVideoControls, 3000)
+      : null;
+  }, [hideVideoControls]);
+  const holdVideoPosition = useCallback((event: ReactPointerEvent<HTMLInputElement>) => {
+    if (event.button !== 0 || !event.isPrimary) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    videoPositionPointer.current = event.pointerId;
+    revealVideoControls();
+  }, [revealVideoControls]);
+  const releaseVideoPosition = useCallback((event: { pointerId?: number }) => {
+    if (videoPositionPointer.current === null ||
+        (event.pointerId !== undefined && event.pointerId !== videoPositionPointer.current)) return;
+    videoPositionPointer.current = null;
+    revealVideoControls();
+  }, [revealVideoControls]);
+  useEffect(() => {
+    if (!videoControlsOpen) return;
+    const releaseOnBlur = () => releaseVideoPosition({});
+    window.addEventListener("pointerup", releaseVideoPosition, true);
+    window.addEventListener("pointercancel", releaseVideoPosition, true);
+    window.addEventListener("blur", releaseOnBlur);
+    return () => {
+      window.removeEventListener("pointerup", releaseVideoPosition, true);
+      window.removeEventListener("pointercancel", releaseVideoPosition, true);
+      window.removeEventListener("blur", releaseOnBlur);
+    };
+  }, [releaseVideoPosition, videoControlsOpen]);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const containerRef = useRef<HTMLDivElement | null>(null);
   const filmstripRef = useRef<HTMLDivElement | null>(null);
   const prevActiveRef = useRef(0);
   const fadeTimeoutRef = useRef<number | null>(null);
@@ -140,6 +196,12 @@ export function SlideshowPlayer({
   const pausedBeforeScrubRef = useRef(false);
 
   const activeSlide = show.slides[activeIndex];
+  useEffect(() => {
+    hideVideoControls();
+    return () => {
+      if (videoControlsTimer.current !== null) window.clearTimeout(videoControlsTimer.current);
+    };
+  }, [activeSlide?.id, hideVideoControls]);
 
   const environment = useMemo(() => {
     if (typeof navigator !== "undefined" && navigator.userAgent.includes("Electron")) {
@@ -193,11 +255,7 @@ export function SlideshowPlayer({
     return `/api/public/slideshows/${encodeURIComponent(show.slug)}/download?${query.toString()}`;
   }
 
-  const subtitle =
-    activeSlide?.customSubtitle?.trim() ||
-    (activeSlide?.useFileNameSubtitle
-      ? formatLabel(activeSlide.originalFileName || activeSlide.asset?.originalFilename || "")
-      : "");
+  const subtitle = activeSlide ? resolveSlideSubtitle(activeSlide) : "";
   const subtitlesEnabled = show.subtitlesEnabled !== false;
   const subtitleStyle = useMemo(
     () =>
@@ -213,6 +271,14 @@ export function SlideshowPlayer({
     1000,
     Number(activeSlide?.durationMs ?? show.defaultSlideMs) || 5000
   );
+  const [videoSubtitleExpired, setVideoSubtitleExpired] = useState(false);
+  const videoSubtitle = activeSlide?.type === "VIDEO" ? subtitle : "";
+  useEffect(() => {
+    setVideoSubtitleExpired(false);
+    if (!videoSubtitle || useThumbPreview) return;
+    const timer = window.setTimeout(() => setVideoSubtitleExpired(true), effectiveSlideMs);
+    return () => window.clearTimeout(timer);
+  }, [activeSlide?.id, effectiveSlideMs, useThumbPreview, videoSubtitle]);
 
   const goNextSlide = useCallback(() => {
     setActiveIndex((current) => {
@@ -259,10 +325,10 @@ export function SlideshowPlayer({
     settleTimerRef.current = window.setTimeout(() => {
       setUseThumbPreview(false);
       settleTimerRef.current = null;
+      scrubbingRef.current = false;
+      setPaused(pausedBeforeScrubRef.current);
       stripHideTimerRef.current = window.setTimeout(() => {
-        scrubbingRef.current = false;
         setShowFilmstrip(false);
-        setPaused(pausedBeforeScrubRef.current);
         stripHideTimerRef.current = null;
       }, 1800);
     }, 500);
@@ -279,6 +345,15 @@ export function SlideshowPlayer({
   }, [show.tracks.length]);
 
   const interactionPaused = paused || showThumbnailPanel;
+  const [youtubePlayingFor, setYoutubePlayingFor] = useState<string | null>(null);
+  const youtubePlaying = !interactionPaused && Boolean(youtubePlayingFor && activeSlide?.id === youtubePlayingFor);
+  useEffect(() => {
+    setYoutubePlayingFor(null);
+  }, [activeSlide?.id]);
+  useEffect(() => {
+    if (interactionPaused) setYoutubePlayingFor(null);
+  }, [interactionPaused]);
+
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -350,14 +425,26 @@ export function SlideshowPlayer({
         beginScrubNavigation();
         goPrevSlide();
       }
-      if (event.key === "ArrowUp") {
-        nextTrack();
+      if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+        event.preventDefault();
+        const increase = event.key === "ArrowUp";
+        const video = videoRef.current;
+        if (video) {
+          video.volume = Math.min(1, Math.max(0, video.volume + (increase ? 0.1 : -0.1)));
+          if (increase) video.muted = false;
+          revealVideoControls();
+        } else if (activeSlide?.type !== "VIDEO") {
+          if (increase) nextTrack();
+          else prevTrack();
+        }
       }
-      if (event.key === "ArrowDown") {
-        prevTrack();
-      }
-      if (event.key.toLowerCase() === "m" && (context === "editor" || show.audioEnabled === true)) {
-        setMuted((current) => !current);
+      if (event.key.toLowerCase() === "m") {
+        if (videoRef.current) {
+          videoRef.current.muted = !videoRef.current.muted;
+          revealVideoControls();
+        } else if (context === "editor" || show.audioEnabled === true) {
+          setMuted((current) => !current);
+        }
       }
       if (event.key === " ") {
         event.preventDefault();
@@ -368,6 +455,8 @@ export function SlideshowPlayer({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
+    activeSlide?.type,
+    revealVideoControls,
     beginScrubNavigation,
     context,
     goNextSlide,
@@ -390,6 +479,10 @@ export function SlideshowPlayer({
     const audioAllowed = context === "editor" || show.audioEnabled === true;
 
     audioRef.current.muted = muted;
+    if (activeSlide?.type === "VIDEO") {
+      audioRef.current.pause();
+      return;
+    }
 
     if (!audioAllowed || interactionPaused) {
       void audioRef.current.pause();
@@ -399,21 +492,22 @@ export function SlideshowPlayer({
     void audioRef.current.play().catch(() => {
       // Browser autoplay policies can block audio until user interaction.
     });
-  }, [context, muted, interactionPaused, trackIndex, show.audioEnabled, show.id]);
+  }, [context, muted, interactionPaused, trackIndex, show.audioEnabled, show.id, activeSlide?.type]);
 
   useEffect(() => {
     if (!videoRef.current) return;
-    videoRef.current.muted = muted;
-
     if (interactionPaused) {
       void videoRef.current.pause();
       return;
     }
 
-    void videoRef.current.play().catch(() => {
-      // Video autoplay might be blocked until a user gesture.
+    const video = videoRef.current;
+    void video.play().catch((error: DOMException) => {
+      if (error.name !== "NotAllowedError" || video !== videoRef.current || video.muted) return;
+      video.muted = true;
+      void video.play().catch(() => {});
     });
-  }, [activeIndex, muted, interactionPaused]);
+  }, [activeIndex, interactionPaused]);
 
   const resolvedBlendMode = show.blendMode === "SOFT" ? "SOFT" : "HARD";
   const resolvedTransitionMs = Math.max(
@@ -493,6 +587,9 @@ export function SlideshowPlayer({
     controlsTimeoutRef.current = window.setTimeout(() => {
       setControlsVisible(false);
       controlsTimeoutRef.current = null;
+      if (actionsRef.current?.contains(document.activeElement)) {
+        containerRef.current?.focus({ preventScroll: true });
+      }
     }, 1800);
   }, [context, showThumbnailPanel]);
 
@@ -585,8 +682,13 @@ export function SlideshowPlayer({
   const onViewportClick = useCallback(() => {
     if (Date.now() < suppressViewportClickUntilRef.current) return;
     if (activeSlide?.type !== "IMAGE" && activeSlide?.type !== "VIDEO") return;
+    if (showVideoControls && activeSlide.type === "VIDEO" && videoRef.current && !videoControlsOpen) {
+      revealVideoControls();
+      return;
+    }
+    hideVideoControls();
     setShowThumbnailPanel(true);
-  }, [activeSlide?.type]);
+  }, [activeSlide?.type, hideVideoControls, revealVideoControls, showVideoControls, videoControlsOpen]);
 
   const onTouchStart = useCallback((event: ReactTouchEvent<HTMLDivElement>) => {
     if (showThumbnailPanel) return;
@@ -610,6 +712,8 @@ export function SlideshowPlayer({
       beginScrubNavigation();
       if (deltaX < 0) goNextSlide();
       else goPrevSlide();
+    } else if (videoRef.current) {
+      revealVideoControls();
     } else if (deltaY < 0) {
       nextTrack();
     } else {
@@ -623,6 +727,7 @@ export function SlideshowPlayer({
     nextTrack,
     prevTrack,
     revealControls,
+    revealVideoControls,
     showThumbnailPanel
   ]);
 
@@ -679,7 +784,14 @@ export function SlideshowPlayer({
             ? "relative h-screen w-screen rounded-none border-0"
             : "relative rounded-2xl border border-slate-800"
       }`}
-      onPointerMove={revealControls}
+      onPointerMove={(event) => {
+        if (event.buttons === 0) releaseVideoPosition(event);
+        const { screenX, screenY } = event;
+        if (lastPointerPosition.current?.screenX === screenX && lastPointerPosition.current.screenY === screenY) return;
+        lastPointerPosition.current = { screenX, screenY };
+        if (videoControlsOpen) revealVideoControls();
+        revealControls();
+      }}
       onPointerDown={revealControls}
     >
       <div
@@ -698,7 +810,7 @@ export function SlideshowPlayer({
           </div>
         )}
 
-        {previousIndex !== null && !activePrefersThumb && show.slides[previousIndex] && (
+        {previousIndex !== null && !activePrefersThumb && show.slides[previousIndex] && !show.slides[previousIndex].youtubeId && (
           <SlideLayer
             slide={show.slides[previousIndex]}
             environment={environment}
@@ -713,7 +825,6 @@ export function SlideshowPlayer({
             watermarkY={show.watermarkY}
             watermarkScale={show.watermarkScale}
             watermarkOpacity={show.watermarkOpacity}
-            showVideoControls={showVideoControls}
           />
         )}
 
@@ -732,11 +843,24 @@ export function SlideshowPlayer({
                 : undefined
             }
           >
-            <SlideLayer
+            {activeSlide.youtubeId && /^[\w-]{11}$/.test(activeSlide.youtubeId) ? (
+              <WebYouTubeSlide
+                key={activeSlide.id}
+                videoId={activeSlide.youtubeId}
+                youtubeUrl={activeSlide.youtubeUrl}
+                poster={activeSlide.posterUrl}
+                subtitle={subtitlesEnabled && !subtitleHidden ? subtitle : ""}
+                playing={youtubePlaying}
+                autoPlay={!interactionPaused}
+                onPlay={() => { setPaused(false); setYoutubePlayingFor(activeSlide.id); }}
+                onEnd={() => { setYoutubePlayingFor(null); goNextSlide(); }}
+              />
+            ) : <SlideLayer
               slide={activeSlide}
               environment={environment}
               subtitle={subtitle || show.title}
               videoRef={videoRef}
+              initialVideoMuted={show.mutedByDefault}
               goNextSlide={goNextSlide}
               fit={fit}
               blurEdges={Boolean(show.blurEdges) && fit !== "cover" && !activePrefersThumb}
@@ -749,12 +873,23 @@ export function SlideshowPlayer({
               watermarkY={show.watermarkY}
               watermarkScale={show.watermarkScale}
               watermarkOpacity={show.watermarkOpacity}
-              showVideoControls={showVideoControls}
-            />
+            />}
           </div>
         )}
 
-        {showFilmstrip && !showThumbnailPanel && (
+        {showVideoControls && videoControlsOpen && !showThumbnailPanel && activeSlide?.type === "VIDEO" && !activeSlide.youtubeId && videoRef.current && (
+          <WebVideoControls
+            controlsRef={videoControlsRef}
+            video={videoRef.current}
+            onToggle={() => setPaused((current) => !current)}
+            onInteract={revealVideoControls}
+            onPositionPointerDown={holdVideoPosition}
+            onPositionCaptureLost={releaseVideoPosition}
+            onGallery={() => { hideVideoControls(); setShowThumbnailPanel(true); }}
+          />
+        )}
+
+        {showFilmstrip && !showThumbnailPanel && !videoControlsOpen && !activeSlide?.youtubeId && (
           <div
             ref={filmstripRef}
             className="absolute inset-x-0 bottom-0 z-40 flex gap-2 overflow-x-auto bg-gradient-to-t from-black/90 via-black/70 to-transparent px-3 pb-3 pt-8"
@@ -762,7 +897,7 @@ export function SlideshowPlayer({
             onTouchStart={(event) => event.stopPropagation()}
           >
             {show.slides.map((slide, index) => {
-              const thumb =
+              const thumb = slide.type === "VIDEO" ? slide.posterUrl :
                 (slide.cropApplied ? slide.asset?.local4kUrl : null) ||
                 slide.asset?.thumb240Url ||
                 slide.asset?.webFhdUrl ||
@@ -781,12 +916,12 @@ export function SlideshowPlayer({
                   onClick={() => selectSlideFromStrip(slide.id)}
                   aria-label={`Slide ${index + 1}`}
                 >
-                  {slide.type === "IMAGE" || slide.type === "VIDEO" ? (
+                  {thumb && (slide.type === "IMAGE" || slide.type === "VIDEO") ? (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img src={thumb} alt="" className="h-full w-full object-cover" />
                   ) : (
                     <span className="flex h-full items-center justify-center px-1 text-[10px] text-slate-300">
-                      {slide.type === "TEXT" ? "Text" : "Link"}
+                      {slide.type === "TEXT" ? "Text" : slide.type === "VIDEO" ? "Video" : "Link"}
                     </span>
                   )}
                 </button>
@@ -795,7 +930,7 @@ export function SlideshowPlayer({
           </div>
         )}
 
-        {subtitlesEnabled && !subtitleHidden && subtitle && (
+        {subtitlesEnabled && !subtitleHidden && subtitle && (!videoSubtitle || !videoSubtitleExpired) && (
           <div className="sp-subtitle pointer-events-none absolute z-10 leading-tight"
             style={subtitleReactStyle}
           >
@@ -805,8 +940,11 @@ export function SlideshowPlayer({
 
         {context === "public" && !showThumbnailPanel && (
           <div
-            className={`absolute right-4 top-4 z-20 flex gap-2 transition-opacity ${controlsVisible ? "opacity-100" : "pointer-events-none opacity-0"}`}
+            ref={actionsRef}
+            className={`absolute right-4 top-4 z-20 flex gap-2 transition-opacity ${controlsVisible ? "opacity-100" : "opacity-0 [&>*]:pointer-events-none"}`}
             onClick={(event) => event.stopPropagation()}
+            onFocus={revealControls}
+            onKeyDown={revealControls}
           >
             {Boolean(show.downloadsEnabled) && activeSlide?.asset?.originalUrl && (
               <a
@@ -955,7 +1093,7 @@ export function SlideshowPlayer({
             )}
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
               {show.slides.map((slide, index) => {
-                const thumb =
+                const thumb = slide.type === "VIDEO" ? slide.posterUrl :
                   (slide.cropApplied ? slide.asset?.local4kUrl : null) ||
                   slide.asset?.thumb240Url ||
                   slide.asset?.webFhdUrl ||
@@ -963,7 +1101,7 @@ export function SlideshowPlayer({
                   slide.asset?.originalUrl ||
                   "";
                 const label =
-                  slide.customSubtitle?.trim() ||
+                  resolveSlideSubtitle(slide) ||
                   formatLabel(slide.originalFileName || slide.asset?.originalFilename || "") ||
                   `Slide ${index + 1}`;
                 const isActive = index === activeIndex;
@@ -984,7 +1122,7 @@ export function SlideshowPlayer({
                       onClick={() => selectSlideById(slide.id)}
                     >
                       <div className="aspect-video w-full overflow-hidden rounded bg-black">
-                        {slide.type === "IMAGE" || slide.type === "VIDEO" ? (
+                        {thumb && (slide.type === "IMAGE" || slide.type === "VIDEO") ? (
                           <img
                             src={thumb}
                             alt={label}
@@ -997,7 +1135,7 @@ export function SlideshowPlayer({
                             </span>
                           </div>
                         ) : (
-                          <div className="flex h-full items-center justify-center text-xs text-slate-300">Redirect</div>
+                          <div className="flex h-full items-center justify-center text-xs text-slate-300">{slide.type === "VIDEO" ? "Video" : "Redirect"}</div>
                         )}
                       </div>
                       <div className="mt-2 truncate text-xs text-slate-200">{label}</div>
@@ -1053,11 +1191,150 @@ export function SlideshowPlayer({
   );
 }
 
+type YouTubeConnection = {
+  play: () => void;
+  pause: () => void;
+  disconnect: () => void;
+};
+
+type YouTubeBridge = {
+  connect: (frame: HTMLIFrameElement, videoId: string, notify: (state: string) => void, youtubeUrl?: string | null) => YouTubeConnection;
+};
+
+function WebYouTubeSlide({
+  videoId, youtubeUrl, poster, subtitle, playing, autoPlay, onPlay, onEnd
+}: {
+  videoId: string;
+  youtubeUrl?: string | null;
+  poster?: string | null;
+  subtitle: string;
+  playing: boolean;
+  autoPlay: boolean;
+  onPlay: () => void;
+  onEnd: () => void;
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  const frame = useRef<HTMLIFrameElement>(null);
+  const end = useRef(onEnd);
+  const manuallyStarted = useRef(playing);
+  const [autoBlocked, setAutoBlocked] = useState(false);
+  const [bridge, setBridge] = useState<YouTubeBridge>();
+  const [visible, setVisible] = useState(false);
+  const [ended, setEnded] = useState(false);
+  const mounted = playing || (autoPlay && visible && !ended && !autoBlocked);
+  manuallyStarted.current = playing;
+  end.current = onEnd;
+
+  useEffect(() => {
+    if (!box.current) return;
+    if (typeof IntersectionObserver === "undefined") {
+      setVisible(true);
+      return;
+    }
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting && entry.intersectionRatio > 0.5) {
+        setVisible(true);
+        observer.disconnect();
+      }
+    }, { threshold: [0.5, 0.51] });
+    observer.observe(box.current);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!bridge || !mounted || !frame.current) return;
+    const player = bridge.connect(frame.current, videoId, (state) => {
+      if (state === "blocked" && !manuallyStarted.current) setAutoBlocked(true);
+      if (state === "ended") {
+        setEnded(true);
+        end.current();
+      }
+    }, youtubeUrl);
+    return () => player.disconnect();
+  }, [bridge, mounted, videoId, youtubeUrl]);
+
+  return (
+    <div ref={box} className="absolute inset-0 bg-black"
+      onClick={(event) => event.stopPropagation()}
+      onTouchStart={(event) => event.stopPropagation()} onTouchEnd={(event) => event.stopPropagation()}>
+      <Script src="/sp-static-player.js" onReady={() => {
+        setBridge((window as Window & { SlideshowYouTube?: YouTubeBridge }).SlideshowYouTube);
+      }} />
+      {mounted && bridge ? (
+        <iframe ref={frame} title={subtitle || "YouTube"} referrerPolicy="origin" allowFullScreen
+          allow="autoplay; encrypted-media; picture-in-picture; fullscreen" className="absolute inset-0 h-full w-full border-0" />
+      ) : (
+        <button type="button" className="absolute inset-0 grid w-full place-items-center text-white"
+          aria-label="YouTube-Video mit Ton starten"
+          onClick={() => { setEnded(false); onPlay(); }}>
+          {poster && (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={poster} alt="" className="absolute left-0 top-0 h-full w-full object-cover" />
+          )}
+          <span aria-hidden="true" className="relative rounded-full bg-black/80 px-5 py-3">▶</span>
+        </button>
+      )}
+    </div>
+  );
+}
+
+function WebVideoControls({
+  controlsRef, video, onToggle, onInteract, onPositionPointerDown, onPositionCaptureLost, onGallery
+}: {
+  controlsRef: Ref<HTMLDivElement>;
+  video: HTMLVideoElement;
+  onToggle: () => void;
+  onInteract: () => void;
+  onPositionPointerDown: (event: ReactPointerEvent<HTMLInputElement>) => void;
+  onPositionCaptureLost: (event: ReactPointerEvent<HTMLInputElement>) => void;
+  onGallery: () => void;
+}) {
+  const read = useCallback(() => ({
+    time: video.currentTime,
+    duration: Number.isFinite(video.duration) ? video.duration : 0,
+    paused: video.paused,
+    silent: video.muted || video.volume === 0
+  }), [video]);
+  const [state, setState] = useState(read);
+  useEffect(() => {
+    const changes = ["timeupdate", "loadedmetadata", "pause", "play", "volumechange"];
+    const refresh = () => setState(read());
+    changes.forEach((event) => video.addEventListener(event, refresh));
+    refresh();
+    return () => changes.forEach((event) => video.removeEventListener(event, refresh));
+  }, [video, read]);
+
+  return (
+    <div ref={controlsRef} role="group" aria-label="Videosteuerung"
+      className="absolute inset-x-2.5 bottom-2.5 z-40 flex cursor-auto items-center gap-2 rounded-xl border border-white/25 bg-black/80 p-2 text-white"
+      onClick={(event) => event.stopPropagation()}
+      onPointerDown={onInteract} onFocus={onInteract} onKeyDown={onInteract}
+      onTouchStart={(event) => event.stopPropagation()} onTouchEnd={(event) => event.stopPropagation()}
+    >
+      <button type="button" className="min-h-9 min-w-9 rounded bg-white/15" onClick={onToggle}
+        aria-label={state.paused ? "Video abspielen" : "Video pausieren"}>{state.paused ? "▶" : "❚❚"}</button>
+      <input type="range" min={0} max={state.duration} step={0.1} value={state.time}
+        disabled={!state.duration} aria-label="Videoposition" className="min-w-8 flex-1 accent-cyan-300"
+        onPointerDown={onPositionPointerDown} onLostPointerCapture={onPositionCaptureLost}
+        onChange={(event) => { video.currentTime = Number(event.target.value); }} />
+      <button type="button" className="min-h-9 min-w-9 rounded bg-white/15"
+        aria-label={state.silent ? "Videoton einschalten" : "Videoton ausschalten"}
+        onClick={() => {
+          if (state.silent && video.volume === 0) video.volume = 0.5;
+          video.muted = !state.silent;
+        }}>{state.silent ? "🔇" : "🔊"}</button>
+      <button type="button" className="min-h-9 min-w-9 rounded bg-white/15" onClick={onGallery}
+        aria-label="Bildübersicht">▦</button>
+    </div>
+  );
+}
+
 function SlideLayer({
   slide,
   environment,
   subtitle,
   videoRef,
+  initialVideoMuted = true,
   goNextSlide,
   fit,
   blurEdges,
@@ -1067,13 +1344,13 @@ function SlideLayer({
   watermarkX,
   watermarkY,
   watermarkScale,
-  watermarkOpacity,
-  showVideoControls
+  watermarkOpacity
 }: {
   slide: Slide;
   environment: "local" | "web";
   subtitle: string;
   videoRef: { current: HTMLVideoElement | null } | null;
+  initialVideoMuted?: boolean;
   goNextSlide: () => void;
   fit: "contain" | "cover";
   blurEdges: boolean;
@@ -1084,8 +1361,11 @@ function SlideLayer({
   watermarkY?: number | null;
   watermarkScale?: number | null;
   watermarkOpacity?: number | null;
-  showVideoControls: boolean;
 }) {
+  const assignVideoRef = useCallback((element: HTMLVideoElement | null) => {
+    if (element) element.muted = initialVideoMuted;
+    if (videoRef) videoRef.current = element;
+  }, [initialVideoMuted, videoRef]);
   const fullUrl =
     slide.asset
       ? resolveAssetUrl(slide.asset, environment, slide.type === "IMAGE" ? Boolean(slide.cropApplied) : false)
@@ -1136,10 +1416,12 @@ function SlideLayer({
 
       {slide.type === "VIDEO" && slide.asset && (
         <video
-          ref={videoRef}
+          key={slide.id}
+          ref={assignVideoRef}
           className={`relative z-[1] h-full w-full ${fit === "cover" ? "object-cover" : "object-contain"}`}
           src={mediaUrl}
-          controls={showVideoControls}
+          poster={slide.posterUrl || undefined}
+          playsInline
           onEnded={goNextSlide}
         />
       )}

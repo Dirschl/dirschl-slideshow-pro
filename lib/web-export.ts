@@ -1,3 +1,4 @@
+import { resolveSlideSubtitle, shortenedFilename, YOUTUBE_OFFLINE_TEXT, type SubtitleMode } from "@/lib/slide-media";
 import { staticPublishRestriction } from "@/lib/publish-safety";
 import { resolveSubtitleRenderStyle, subtitleStyleToReactStyle } from "@/lib/subtitle-style";
 import { randomUUID } from "crypto";
@@ -44,6 +45,11 @@ type WebExportSlide = {
   id: string;
   type: "IMAGE" | "VIDEO" | "TEXT" | "REDIRECT";
   customSubtitle?: string | null;
+  subtitleMode?: SubtitleMode | null;
+  metadataTitle?: string | null;
+  youtubeId?: string | null;
+  youtubeUrl?: string | null;
+  posterUrl?: string | null;
   originalFileName?: string | null;
   useFileNameSubtitle?: boolean;
   textContent?: string | null;
@@ -246,7 +252,7 @@ async function exportImageOrCache(
   await writeCacheFile(sourceHash, cacheName, targetPath);
 }
 
-function staticPlayerHtml(show: WebExportShow, config: Record<string, unknown>, offlinePlayer?: string) {
+export function staticPlayerHtml(show: WebExportShow, config: Record<string, unknown>, offlinePlayer?: string, scriptNonce?: string) {
   const json = JSON.stringify(config).replace(/</g, "\\u003c");
   const title = show.title.replace(/[&<>"']/g, (character) => ({
     "&": "&amp;",
@@ -301,23 +307,33 @@ function staticPlayerHtml(show: WebExportShow, config: Record<string, unknown>, 
     #sp-root{container-type:inline-size;position:relative;width:100%;height:100%;min-height:240px;background:#000;color:#fff;isolation:isolate;outline:none}#sp-root.sp-controls-hidden{cursor:none}
     #sp-root.sp-fs,html:fullscreen #sp-root,html:-webkit-full-screen #sp-root{position:relative;left:auto;top:auto;flex:0 0 auto;width:min(100vw,calc(100vh * 16 / 9));height:min(100vh,calc(100vw * 9 / 16));min-width:320px;min-height:180px;transform:none}
     #sp-root.sp-css-fs{position:relative;width:100%!important;height:100%!important;min-width:0;min-height:0;z-index:1;transform:none}
-    #sp-stage{position:absolute;inset:0;overflow:hidden;background:#000}.sp-media{position:absolute;inset:0;width:100%;height:100%;opacity:0}.sp-media.sp-soft{transition:opacity var(--sp-transition,700ms) ease}.sp-media.ready{opacity:1}.sp-slide-wrap{position:absolute;inset:0;overflow:hidden}.sp-blur-bg{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;filter:blur(28px);transform:scale(1.25);opacity:.8;pointer-events:none}.sp-image,.sp-video{position:relative;z-index:1;width:100%;height:100%;object-fit:contain}.sp-watermark{position:absolute;z-index:3;transform:translate(-50%,-50%);max-width:40%;height:auto;pointer-events:none;user-select:none}.sp-text{display:flex;align-items:center;justify-content:center;padding:8vw;text-align:center;font-size:clamp(24px,4vw,72px);background:#080b12}.sp-custom{overflow:auto}.sp-link{display:flex;align-items:center;justify-content:center;width:100%;height:100%;color:#fff;font-size:clamp(22px,4vw,56px);text-decoration:none;background:#080b12}
+    #sp-stage{position:absolute;inset:0;overflow:hidden;background:#000;touch-action:pan-y pinch-zoom}.sp-media{position:absolute;inset:0;width:100%;height:100%;opacity:0}.sp-media.sp-soft{transition:opacity var(--sp-transition,700ms) ease}.sp-media.ready{opacity:1}.sp-slide-wrap{position:absolute;inset:0;overflow:hidden}.sp-blur-bg{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;filter:blur(28px);transform:scale(1.25);opacity:.8;pointer-events:none}.sp-image,.sp-video{position:relative;z-index:1;width:100%;height:100%;object-fit:contain}.sp-watermark{position:absolute;z-index:3;transform:translate(-50%,-50%);max-width:40%;height:auto;pointer-events:none;user-select:none}.sp-text{display:flex;align-items:center;justify-content:center;padding:8vw;text-align:center;font-size:clamp(24px,4vw,72px);background:#080b12}.sp-custom{overflow:auto}.sp-link{display:flex;align-items:center;justify-content:center;width:100%;height:100%;color:#fff;font-size:clamp(22px,4vw,56px);text-decoration:none;background:#080b12}
     #sp-subtitle{position:absolute;z-index:4;left:50%;bottom:max(22px,4vh);width:max-content;max-width:calc(100% - 32px);transform:translateX(-50%);padding:.55em .9em;border-radius:.8em;background:rgba(0,0,0,.68);font-size:clamp(14px,2vw,30px);line-height:1.2;text-align:center;text-shadow:0 1px 2px #000;pointer-events:none}
     #sp-actions{position:absolute;right:18px;top:18px;z-index:5;display:flex;gap:10px}.sp-control{display:grid;place-items:center;width:48px;height:48px;border:1px solid rgba(255,255,255,.38);border-radius:999px;background:rgba(0,0,0,.48);color:#fff;cursor:pointer;opacity:1;backdrop-filter:blur(8px);transition:opacity .3s ease,background .2s,transform .2s;text-decoration:none}.sp-controls-hidden .sp-control{opacity:0;pointer-events:none}.sp-control:hover{background:rgba(0,0,0,.78);transform:scale(1.05)}.sp-hidden{display:none!important}
     #sp-strip{position:absolute;left:0;right:0;bottom:0;z-index:30;display:flex;gap:8px;overflow-x:auto;padding:28px 12px 12px;background:linear-gradient(to top,rgba(0,0,0,.92),rgba(0,0,0,.55),transparent);scrollbar-width:thin}#sp-strip-track{display:flex;gap:8px;margin:0 auto}.sp-strip-item{flex:0 0 auto;width:96px;height:56px;padding:0;border:1px solid rgba(255,255,255,.22);border-radius:8px;overflow:hidden;background:#000;color:#94a3b8;font-size:10px;cursor:pointer}.sp-strip-item.active{border-color:#67e8f9;box-shadow:0 0 0 2px rgba(34,211,238,.35)}.sp-strip-item img{display:block;width:100%;height:100%;object-fit:cover}
     #sp-gallery{position:absolute;inset:0;z-index:20;overflow:auto;background:rgba(0,0,0,.94);padding:18px;cursor:default}#sp-gallery-head{position:sticky;top:-18px;z-index:2;display:flex;align-items:center;justify-content:space-between;gap:16px;margin:-18px -18px 16px;padding:16px 18px;background:rgba(4,6,10,.94);backdrop-filter:blur(10px)}#sp-gallery-title{font-size:14px;color:#e2e8f0}#sp-gallery-close{border:1px solid #64748b;border-radius:8px;background:#0f172a;color:#fff;padding:7px 11px;cursor:pointer}#sp-gallery-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px}.sp-gallery-card{min-width:0;border:1px solid #334155;border-radius:10px;background:#0f172a;padding:7px;color:#fff;text-align:left;cursor:pointer;transition:.2s}.sp-gallery-card:hover,.sp-gallery-card:focus-visible{border-color:#67e8f9;transform:translateY(-2px);outline:none}.sp-gallery-card.active{border-color:#22d3ee;box-shadow:0 0 0 2px rgba(34,211,238,.3)}.sp-gallery-thumb{display:flex;align-items:center;justify-content:center;width:100%;aspect-ratio:16/9;overflow:hidden;border-radius:6px;background:#000;color:#94a3b8;font-size:12px;text-align:center}.sp-gallery-thumb img{width:100%;height:100%;object-fit:contain;background:#000}.sp-gallery-label{display:block;margin-top:7px;overflow:hidden;color:#e2e8f0;font-size:12px;text-overflow:ellipsis;white-space:nowrap}
+    .sp-empty,.sp-youtube-start{display:grid;place-items:center;width:100%;height:100%;color:#fff;background:#080b12;text-align:center}.sp-youtube-start{position:absolute;inset:0;z-index:2;border:0;background:transparent;cursor:pointer}.sp-youtube-start[hidden]{display:none}.sp-youtube-start span{padding:.75em 1em;border-radius:999px;background:rgba(0,0,0,.8)}.sp-youtube-frame{position:absolute;inset:0;z-index:2;width:100%;height:100%;border:0}
+    .sp-youtube-poster{object-fit:cover}
+    #sp-video-controls{position:absolute;z-index:8;inset:auto 10px 10px;display:flex;align-items:center;gap:8px;padding:8px;border:1px solid rgba(255,255,255,.25);border-radius:12px;background:rgba(0,0,0,.82);color:white;touch-action:manipulation;cursor:auto}#sp-video-controls button{flex:none;min-width:36px;min-height:36px;padding:0 6px;border:0;border-radius:6px;color:inherit;background:rgba(255,255,255,.14);cursor:pointer}#sp-video-controls input{min-width:32px;flex:1;margin:0;accent-color:#67e8f9;cursor:pointer}#sp-video-time{white-space:nowrap;font:.75rem ui-sans-serif,system-ui;font-variant-numeric:tabular-nums}#sp-root.sp-video-ui #sp-subtitle{margin-bottom:54px}
     @media(max-width:640px){#sp-actions{right:10px;top:10px;gap:8px}.sp-control{width:42px;height:42px}.sp-strip-item{width:80px;height:48px}}
   </style>
 </head>
 <body>
   <noscript><p style="color:#fff;padding:1rem">Bitte index.html in einem Browser mit aktiviertem JavaScript öffnen. / Open index.html in a browser with JavaScript enabled.</p></noscript>
-  <main id="sp-root" tabindex="0" aria-label="${title}">
-    <div id="sp-stage"></div><div id="sp-subtitle" class="sp-subtitle"></div>
+  <main id="sp-root" class="sp-controls-hidden" tabindex="0" aria-label="${title}"${config.editor ? ' style="min-height:0"' : ""}>
+    <div id="sp-stage">${config.editor && Array.isArray(config.slides) && !config.slides.length ? '<div class="sp-empty">Keine Slides vorhanden.</div>' : ""}</div><div id="sp-subtitle" class="sp-subtitle"></div>
     <div id="sp-actions">
       <a id="sp-download" class="sp-control sp-hidden" href="#" download aria-label="Original herunterladen" title="Original">↓</a>
       <button id="sp-share" class="${shareButtonClass}" type="button" aria-label="Share" title="Share">↗</button>
       <button id="sp-mute" class="${muteButtonClass}" type="button" aria-label="Musik ausschalten">♪</button>
       <button id="sp-fullscreen" class="sp-control" type="button" aria-label="Vollbild">⛶</button>
+    </div>
+    <div id="sp-video-controls" class="sp-hidden" role="group" aria-label="Videosteuerung">
+      <button id="sp-video-play" type="button" aria-label="Video abspielen">▶</button>
+      <input id="sp-video-position" type="range" min="0" max="0" step="0.1" value="0" aria-label="Videoposition">
+      <output id="sp-video-time" for="sp-video-position">0:00</output>
+      <button id="sp-video-mute" type="button" aria-label="Videoton einschalten">🔇</button>
+      <button id="sp-video-gallery" type="button" aria-label="Bildübersicht" title="Bildübersicht">▦</button>
     </div>
     <nav id="sp-strip" class="sp-hidden" aria-label="Schnellnavigation"><div id="sp-strip-track"></div></nav>
     <section id="sp-gallery" class="sp-hidden" aria-label="Bildübersicht">
@@ -328,9 +344,9 @@ function staticPlayerHtml(show: WebExportShow, config: Record<string, unknown>, 
     <audio id="sp-audio" preload="auto"></audio>
   </main>
   <script id="sp-data" type="application/json">${json}</script>
-  ${config.offline ? "" : `<script src="media/sp-client.js?v=${APP_VERSION}"></script>
+  ${config.offline || config.editor ? "" : `<script src="media/sp-client.js?v=${APP_VERSION}"></script>
   <script src="media/sp-analytics.js?v=${APP_VERSION}"></script>`}
-  ${offlinePlayer ? `<script>${offlinePlayer.replace(/<\/script/gi, "<\\/script")}</script>` : `<script src="media/sp-static-player.js?v=${APP_VERSION}"></script>`}
+  ${offlinePlayer ? `<script>${offlinePlayer.replace(/<\/script/gi, "<\\/script")}</script>` : `<script${scriptNonce ? ` nonce="${scriptNonce}"` : ""} src="${config.editor ? "/sp-static-player.js" : "media/sp-static-player.js"}?v=${APP_VERSION}"></script>`}
 </body>
 </html>`;
 }
@@ -465,11 +481,28 @@ export async function exportShowToWebsiteBundle(
   };
 
   for (const slide of exportSlides) {
-    const subtitle =
-      slide.customSubtitle?.trim() ||
-      (slide.useFileNameSubtitle
-        ? labelFromFile(slide.originalFileName || slide.asset?.originalFilename)
-        : "");
+    const subtitle = resolveSlideSubtitle(slide);
+    const title = slide.customSubtitle?.trim() || shortenedFilename(slide.originalFileName || slide.asset?.originalFilename);
+    const posterPath = slide.posterUrl ? publicUrlToStoredPath(slide.posterUrl) : null;
+    const slideTiming = { durationMs: slide.durationMs || null, transitionMs: slide.transitionMs || null };
+    if (slide.type === "VIDEO" && slide.youtubeId) {
+      let thumb: string | null = null;
+      if (posterPath && existsSync(posterPath)) {
+        const hash = await hashFileSha256(posterPath);
+        thumb = `media/youtube-${slide.youtubeId}-${hash.slice(0, 12)}.jpg`;
+        if (!reuseRemote([thumb], hash)) {
+          await copyFile(posterPath, join(folderPath, thumb));
+          rememberSource([thumb], hash);
+        }
+      }
+      slides.push(offlineWidth
+        ? thumb ? { type: "IMAGE", src: thumb, thumb, fit: "cover", subtitle, ...slideTiming }
+          : { type: "TEXT", text: YOUTUBE_OFFLINE_TEXT, subtitle, ...slideTiming }
+        : { type: "VIDEO", youtubeId: slide.youtubeId, youtubeUrl: slide.youtubeUrl, thumb, subtitle, ...slideTiming });
+      exportDone += 1;
+      reportExport("YouTube-Folie vorbereitet");
+      continue;
+    }
     if (slide.type === "IMAGE" && slide.asset) {
       const nextImage = imageIndex + 1;
       reportExport(`Bild ${nextImage}/${exportTotal}: Web-Ableitung prüfen…`, nextImage - 1);
@@ -518,7 +551,7 @@ export async function exportShowToWebsiteBundle(
       imageIndex += 1;
       reportExport(`Bild ${imageIndex}/${exportTotal}: JPEG-Varianten…`, imageIndex - 1);
       const sourceHash = await hashFileSha256(sourcePath);
-      const stem = mediaStem("img", subtitle || slide.asset.originalFilename || "bild", sourceHash);
+      const stem = mediaStem("img", title || "bild", sourceHash);
       // JPEG only — bundled ffmpeg has no libwebp encoder.
       const jpegFileName = `${stem}.jpg`;
       const variantWidths = offlineWidth ? [] : [1920, 3840];
@@ -586,6 +619,7 @@ export async function exportShowToWebsiteBundle(
           original: original?.path || null,
           originalName: original?.fileName || null,
           originalBytes: original?.bytes || null,
+          alt: title,
           subtitle,
           durationMs: slide.durationMs || null,
           transitionMs: slide.transitionMs || null
@@ -643,6 +677,7 @@ export async function exportShowToWebsiteBundle(
           original: original?.path || null,
           originalName: original?.fileName || null,
           originalBytes: original?.bytes || null,
+          alt: title,
           subtitle,
           durationMs: slide.durationMs || null,
           transitionMs: slide.transitionMs || null
@@ -664,28 +699,18 @@ export async function exportShowToWebsiteBundle(
       }
       videoIndex += 1;
       const sourceHash = await hashFileSha256(sourcePath);
-      const stem = mediaStem("vid", subtitle || slide.asset.originalFilename || "video", sourceHash);
+      const stem = mediaStem("vid", title || "video", sourceHash);
       const fileName = `${stem}.mp4`;
-      const thumbFileName = `${stem}-thumb.jpg`;
-      const relativePaths = [`media/${fileName}`, `media/${thumbFileName}`];
+      const videoRelative = `media/${fileName}`;
       const outputPath = join(mediaPath, fileName);
-
-      if (reuseRemote(relativePaths, sourceHash)) {
-        slides.push({
-          type: "VIDEO",
-          src: `media/${fileName}`,
-          thumb: `media/${thumbFileName}`,
-          subtitle,
-          durationMs: slide.durationMs || null,
-          transitionMs: slide.transitionMs || null
-        });
-        exportDone += 1;
-        reportExport(`Video ${videoIndex} unverändert (übersprungen)`);
-        continue;
-      }
+      const thumbSource = posterPath && existsSync(posterPath) ? posterPath : sourcePath;
+      const thumbHash = await hashFileSha256(thumbSource);
+      const thumbRelative = `media/${stem}-${thumbHash.slice(0, 12)}-thumb.jpg`;
+      const videoUnchanged = reuseRemote([videoRelative], sourceHash);
+      const thumbUnchanged = reuseRemote([thumbRelative], thumbHash);
 
       const videoWidth = offlineWidth ?? 1920;
-      await renderOrCache(
+      if (!videoUnchanged) await renderOrCache(
         ffmpeg,
         sourcePath,
         sourceHash,
@@ -715,36 +740,21 @@ export async function exportShowToWebsiteBundle(
           outputPath
         ]
       );
-      // JPEG thumb — bundled ffmpeg has no libwebp.
-      await renderOrCache(
-        ffmpeg,
-        sourcePath,
-        sourceHash,
-        "video-thumb-400-q7.jpg",
-        join(mediaPath, thumbFileName),
-        [
-          "-y",
-          "-i",
-          outputPath,
-          "-vf",
-          "thumbnail,scale='min(400,iw)':-2:flags=lanczos",
-          "-frames:v",
-          "1",
-          "-q:v",
-          "7",
-          "-map_metadata",
-          "-1",
-          join(mediaPath, thumbFileName)
-        ]
-      );
-      rememberSource(relativePaths, sourceHash);
+      if (!thumbUnchanged) {
+        const outputThumb = join(folderPath, thumbRelative);
+        if (thumbSource !== sourcePath) {
+          await copyFile(thumbSource, outputThumb);
+        } else {
+          await renderOrCache(ffmpeg, sourcePath, sourceHash, "video-thumb-400-q7.jpg", outputThumb, [
+            "-y", "-i", sourcePath, "-map", "0:V:0", "-vf", "thumbnail,scale='min(400,iw)':-2:flags=lanczos",
+            "-frames:v", "1", "-q:v", "7", "-map_metadata", "-1", outputThumb
+          ]);
+        }
+      }
+      rememberSource([videoRelative], sourceHash);
+      rememberSource([thumbRelative], thumbHash);
       slides.push({
-        type: "VIDEO",
-        src: `media/${fileName}`,
-        thumb: `media/${thumbFileName}`,
-        subtitle,
-        durationMs: slide.durationMs || null,
-        transitionMs: slide.transitionMs || null
+        type: "VIDEO", src: videoRelative, thumb: thumbRelative, subtitle, ...slideTiming
       });
       exportDone += 1;
       reportExport(`Video ${videoIndex} exportiert`);

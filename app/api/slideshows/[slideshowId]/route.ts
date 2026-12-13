@@ -1,5 +1,6 @@
 import { canAccessShow, deleteShow, getShowById, updateShow } from "@/lib/slideshow-store";
 import { requireSessionUser } from "@/lib/route-auth";
+import { getShowPublishRevision } from "@/lib/show-publish-revision";
 
 export const runtime = "nodejs";
 
@@ -55,7 +56,7 @@ export async function GET(req: Request, context: RouteContext) {
 
   const show = await getShowById(context.params.slideshowId);
   return Response.json(
-    { show },
+    { show: show && { ...show, publishRevision: getShowPublishRevision(show) } },
     {
       headers: {
         "Cache-Control": "no-store"

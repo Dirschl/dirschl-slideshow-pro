@@ -1,5 +1,5 @@
 const { execFileSync, spawnSync } = require("node:child_process");
-const { existsSync, mkdtempSync, readdirSync, renameSync, rmSync } = require("node:fs");
+const { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } = require("node:fs");
 const path = require("node:path");
 const { version, build } = require("../package.json");
 
@@ -38,22 +38,37 @@ function sign() {
     throw new Error("Ein gültiges Developer ID Application-Zertifikat im Schlüsselbund ist erforderlich. Wähle bei mehreren Zertifikaten eines per CSC_NAME.");
   }
   const fingerprint = certificates[0].match(/\b[A-F0-9]{40}\b/)[0];
-  run(process.execPath, [
-    require.resolve("electron-builder/cli.js"),
-    "--mac", "--arm64", "--dir", "--publish", "never",
-    "--config.mac.identity=" + fingerprint,
-    "--config.mac.hardenedRuntime=true",
-    "--config.mac.notarize=false",
-    "--config.forceCodeSigning=true",
-    "--config.directories.output=" + output
-  ]);
-  verifySignature();
-  verifyPackageContents();
+  mkdirSync(path.dirname(app), { recursive: true });
+  const staging = mkdtempSync(path.join(output, ".signing-"));
+  const stagedApp = path.join(staging, "mac-arm64", build.productName + ".app");
+  const previous = path.join(staging, "previous.app");
+  try {
+    run(process.execPath, [
+      require.resolve("electron-builder/cli.js"),
+      "--mac", "zip", "--arm64", "--publish", "never",
+      "--config.mac.identity=" + fingerprint,
+      "--config.mac.hardenedRuntime=true",
+      "--config.mac.notarize=false",
+      "--config.forceCodeSigning=true",
+      "--config.directories.output=" + staging
+    ]);
+    verifySignature(stagedApp);
+    verifyPackageContents(stagedApp);
+    if (existsSync(app)) renameSync(app, previous);
+    try {
+      renameSync(stagedApp, app);
+    } catch (error) {
+      if (existsSync(previous)) renameSync(previous, app);
+      throw error;
+    }
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
+  }
 }
 
-function verifySignature() {
-  run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app]);
-  const signature = spawnSync("/usr/bin/codesign", ["-d", "--verbose=4", app], { encoding: "utf8" });
+function verifySignature(bundle = app) {
+  run("/usr/bin/codesign", ["--verify", "--deep", "--strict", bundle]);
+  const signature = spawnSync("/usr/bin/codesign", ["-d", "--verbose=4", bundle], { encoding: "utf8" });
   if (signature.status !== 0 || !/^Authority=Developer ID Application:/m.test(signature.stderr)
       || !/^CodeDirectory .*flags=.*\bruntime\b/m.test(signature.stderr)
       || !/^Timestamp=/m.test(signature.stderr)) {
@@ -61,8 +76,11 @@ function verifySignature() {
   }
 }
 
-function verifyPackageContents() {
-  const resources = path.join(app, "Contents", "Resources");
+function verifyPackageContents(bundle = app) {
+  const resources = path.join(bundle, "Contents", "Resources");
+  if (!existsSync(path.join(resources, "app-update.yml"))) {
+    throw new Error("Die Update-Konfiguration fehlt im signierten Paket.");
+  }
   verifyMediaTools(resources);
   const bundled = require("@electron/asar").listPackage(path.join(resources, "app.asar"));
   const packaged = readdirSync(resources, { recursive: true });
@@ -73,7 +91,7 @@ function verifyPackageContents() {
   if ([...bundled, ...packaged].some((entry) => /@ff(?:mpeg|probe)-installer\/darwin-arm64\/.+/.test(entry))) {
     throw new Error("Das Paket enthält zusätzlich die alten macOS-Binärdateien aus den Installer-Abhängigkeiten.");
   }
-  const allowedAppFiles = new Set(["/background.js", "/package.json", "/node_modules"]);
+  const allowedAppFiles = new Set(["/background.js", "/desktop-updates.js", "/package.json", "/node_modules"]);
   if (bundled.some((entry) => !allowedAppFiles.has(entry) && !entry.startsWith("/node_modules/"))) {
     throw new Error("Das App-Archiv enthält Dateien außerhalb der vorgesehenen Anwendungsdateien.");
   }
@@ -109,8 +127,13 @@ function notarize(existingSubmission) {
     run("/usr/bin/xcrun", ["stapler", "validate", app]);
     run("/usr/sbin/spctl", ["--assess", "--type", "execute", "--verbose=4", app]);
     run("/usr/bin/ditto", ["-c", "-k", "--keepParent", app, archive + ".stapled"]);
-    const release = path.join(output, `${build.productName}-${version}-arm64-notarized.zip`);
+    const file = `Slideshow-Pro-${version}-arm64-notarized.zip`;
+    const release = path.join(output, file);
     renameSync(archive + ".stapled", release);
+    const sha512 = execFileSync("/usr/bin/openssl", ["dgst", "-sha512", "-binary", release]).toString("base64");
+    writeFileSync(path.join(output, "latest-mac.yml"), JSON.stringify({
+      version, path: file, sha512, files: [{ url: file, sha512, size: statSync(release).size }]
+    }, null, 2) + "\n");
     console.log(release);
   } finally {
     rmSync(temp, { recursive: true, force: true });

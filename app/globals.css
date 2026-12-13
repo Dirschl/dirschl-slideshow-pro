@@ -47,3 +47,22 @@ body {
     opacity: 1;
   }
 }
+
+.publish-upload-pending:not(:disabled) {
+  box-shadow: 0 0 10px rgba(59, 130, 246, 0.45);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .publish-upload-pending:not(:disabled) {
+    animation: publish-upload-glow 2.4s ease-in-out infinite;
+  }
+}
+
+@keyframes publish-upload-glow {
+  0%, 100% {
+    box-shadow: 0 0 8px rgba(59, 130, 246, 0.38);
+  }
+  50% {
+    box-shadow: 0 0 17px 3px rgba(59, 130, 246, 0.68);
+  }
+}

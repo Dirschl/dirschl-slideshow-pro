@@ -1,3 +1,5 @@
+import { parseYouTubeLink } from "@/lib/slide-media";
+import { makeVideoPoster } from "@/lib/video-poster";
 import { canAccessShow, createSlide } from "@/lib/slideshow-store";
 import { requireSessionUser } from "@/lib/route-auth";
 
@@ -12,6 +14,7 @@ type RouteContext = {
 type CreateSlideBody = {
   type?: "IMAGE" | "VIDEO" | "TEXT" | "REDIRECT";
   originalFileName?: string;
+  youtubeUrl?: string;
   customSubtitle?: string;
   useFileNameSubtitle?: boolean;
   textContent?: string;
@@ -50,6 +53,16 @@ export async function POST(req: Request, context: RouteContext) {
   const allowed = await canAccessShow(context.params.slideshowId, auth.session.user.id, true);
   if (!allowed) {
     return new Response("Not allowed", { status: 403 });
+  }
+
+  if (body.youtubeUrl !== undefined) {
+    const link = typeof body.youtubeUrl === "string" ? parseYouTubeLink(body.youtubeUrl) : null;
+    if (!link) return new Response("Ungültiger YouTube-Videolink.", { status: 400 });
+    const posterUrl = await makeVideoPoster(context.params.slideshowId, { youtubeId: link.id });
+    const slide = await createSlide(context.params.slideshowId, {
+      type: "VIDEO", youtubeId: link.id, youtubeUrl: link.url, posterUrl, subtitleMode: "NONE", useFileNameSubtitle: false
+    });
+    return Response.json({ slide }, { status: 201 });
   }
 
   const slide = await createSlide(context.params.slideshowId, {

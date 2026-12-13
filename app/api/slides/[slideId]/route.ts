@@ -1,9 +1,13 @@
+import { getSubtitleMode, parseYouTubeLink, SUBTITLE_MODES, type SubtitleMode } from "@/lib/slide-media";
+import { readMediaTitle } from "@/lib/media-title";
+import { publicUrlToStoredPath } from "@/lib/runtime-storage";
 import {
   deleteSlideUploadFolder,
   updateSlideTitleAndDerivatives
 } from "@/lib/media-derivatives";
 import { canAccessShow, deleteSlide, getSlideById, updateSlide } from "@/lib/slideshow-store";
 import { requireSessionUser } from "@/lib/route-auth";
+import { makeVideoPoster } from "@/lib/video-poster";
 
 export const runtime = "nodejs";
 
@@ -14,7 +18,9 @@ type RouteContext = {
 };
 
 type UpdateSlideBody = {
+  youtubeUrl?: string;
   customSubtitle?: string | null;
+  subtitleMode?: SubtitleMode;
   useFileNameSubtitle?: boolean;
   textContent?: string | null;
   textLayout?: "CENTER" | "SPLIT" | "LOWER_THIRD" | "CUSTOM" | null;
@@ -54,10 +60,29 @@ export async function PATCH(req: Request, context: RouteContext) {
     return new Response("Not allowed", { status: 403 });
   }
 
+  if (body.subtitleMode !== undefined && !SUBTITLE_MODES.includes(body.subtitleMode)) {
+    return new Response("Invalid subtitle mode", { status: 400 });
+  }
+
+  const youtubeLink = typeof body.youtubeUrl === "string" ? parseYouTubeLink(body.youtubeUrl) : null;
+  if (body.youtubeUrl !== undefined) {
+    if (!youtubeLink) return new Response("Ungültiger YouTube-Videolink.", { status: 400 });
+    if (slide.type !== "VIDEO" || !slide.youtubeId) {
+      return new Response("This slide is not a YouTube video.", { status: 400 });
+    }
+  }
+  const posterUrl = youtubeLink && youtubeLink.id !== slide.youtubeId
+    ? await makeVideoPoster(slide.slideshowId, { youtubeId: youtubeLink.id })
+    : undefined;
+
+  const mode = body.subtitleMode;
+  const originalPath = slide.asset?.originalUrl && publicUrlToStoredPath(slide.asset.originalUrl);
+  const metadataTitle = mode === "EXIF" && originalPath ? await readMediaTitle(originalPath, slide.type) : undefined;
+
   let assetUrls: {
     local4kUrl: string;
     webFhdUrl: string;
-    thumb240Url: string;
+    thumb240Url: string | null;
   } | null = null;
 
   if (body.customSubtitle !== undefined || body.useFileNameSubtitle !== undefined) {
@@ -77,7 +102,19 @@ export async function PATCH(req: Request, context: RouteContext) {
   }
 
   const updated = await updateSlide(context.params.slideId, {
+    youtubeId: youtubeLink?.id,
+    youtubeUrl: youtubeLink?.url,
+    posterUrl,
     customSubtitle: body.customSubtitle,
+    subtitleMode: mode ?? (body.customSubtitle !== undefined || body.useFileNameSubtitle !== undefined
+      ? getSubtitleMode({
+          ...slide,
+          subtitleMode: null,
+          customSubtitle: body.customSubtitle === undefined ? slide.customSubtitle : body.customSubtitle,
+          useFileNameSubtitle: body.useFileNameSubtitle ?? slide.useFileNameSubtitle
+        })
+      : undefined),
+    metadataTitle,
     useFileNameSubtitle: body.useFileNameSubtitle,
     textContent: body.textContent,
     textLayout: body.textLayout,
@@ -91,8 +128,9 @@ export async function PATCH(req: Request, context: RouteContext) {
     assetLocal4kUrl: assetUrls?.local4kUrl,
     assetWebFhdUrl: assetUrls?.webFhdUrl,
     assetThumb240Url: assetUrls?.thumb240Url
-  });
+  }, youtubeLink ? slide.youtubeId ?? undefined : undefined);
 
+  if (youtubeLink && !updated) return new Response("The video was changed. Reload the show and try again.", { status: 409 });
   return Response.json({ slide: updated });
 }
 

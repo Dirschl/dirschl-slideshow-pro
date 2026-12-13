@@ -127,8 +127,9 @@ export async function POST(req: Request, context: RouteContext) {
         const slide = await createSlideAtPosition(context.params.slideshowId, positionByIndex[index], {
           type: mappedType,
           originalFileName: processed.originalFilename,
-          customSubtitle: processed.displayTitle || undefined,
-          useFileNameSubtitle: !processed.displayTitle,
+          subtitleMode: mappedType === "VIDEO" ? "NONE" : "FILENAME",
+          useFileNameSubtitle: mappedType !== "VIDEO",
+          posterUrl: processed.posterUrl,
           asset: {
             originalFilename: processed.originalFilename,
             originalUrl: processed.originalUrl,

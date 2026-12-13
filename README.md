@@ -63,6 +63,20 @@ Für ein bereits signiertes Paket setzt
 Einreichungs-ID zurückgegeben hat, kann der Lauf mit
 `npm run dist:mac:notarize -- EINREICHUNGS_ID` an dieser Stelle fortgesetzt werden.
 
+### Desktop-Updates
+
+Installierte Desktop-Versionen prüfen beim Start und danach im Hintergrund
+auf GitHub Releases. Der Menüpunkt **Nach Updates suchen …** startet eine
+manuelle Prüfung. Nach dem Download kann die App das Update installieren und
+neu starten, sobald laufende Vorgänge abgeschlossen sind.
+
+Zum veröffentlichten Release gehören der notarisierte macOS-ZIP-Export mit
+`latest-mac.yml`, der Windows-NSIS-Installer mit `latest.yml` und das
+Linux-AppImage mit `latest-linux.yml`. Lade die zugehörigen Blockmaps mit hoch,
+wenn sie beim Build entstanden sind. Die macOS-Metadaten bezeichnen exakt das
+nach der Notarisierung erzeugte ZIP. Verwende für Updates dieselbe
+Developer-ID wie für die installierte Version.
+
 ## 4K-Videoexport
 
 Unter **Show-Einstellungen → Export** erzeugt „Show als 4K Video exportieren“

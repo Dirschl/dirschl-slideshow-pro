@@ -10,6 +10,7 @@ type PublicAsset = {
 
 type PublicSlide = {
   id: string;
+  posterUrl?: string | null;
   asset: PublicAsset | null;
 };
 
@@ -38,6 +39,7 @@ export function collectShowAssetUrls(show: PublicShowLike) {
   };
 
   for (const slide of show.slides) {
+    add(slide.posterUrl);
     if (!slide.asset) continue;
     add(slide.asset.originalUrl);
     add(slide.asset.local4kUrl);
@@ -125,6 +127,7 @@ export function protectShowMediaUrls<T extends PublicShowLike>(
       : show.brandLogoUrl,
     slides: show.slides.map((slide) => ({
       ...slide,
+      posterUrl: slide.posterUrl ? buildProtectedMediaUrl(show.slug, slide.posterUrl, accessQuery) : slide.posterUrl,
       asset: slide.asset ? protectAsset(show.slug, slide.asset, accessQuery, allowOriginal) : null
     })),
     tracks: show.tracks.map((track) => ({

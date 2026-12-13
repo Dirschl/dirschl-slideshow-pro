@@ -1,4 +1,5 @@
 import { randomBytes } from "crypto";
+import type { SubtitleMode } from "@/lib/slide-media";
 import { db } from "@/lib/db";
 import { isLocalAccessControlDisabled } from "@/lib/security-flags";
 import { parseTextBlocks, type TextBlock } from "@/lib/text-blocks";
@@ -16,6 +17,11 @@ export type SlideRow = {
   originalFileName: string | null;
   customSubtitle: string | null;
   useFileNameSubtitle: number;
+  subtitleMode: SubtitleMode | null;
+  metadataTitle: string | null;
+  youtubeId: string | null;
+  youtubeUrl: string | null;
+  posterUrl: string | null;
   textContent: string | null;
   textLayout: string | null;
   textHtml: string | null;
@@ -138,6 +144,11 @@ export async function initStore() {
       original_file_name TEXT,
       custom_subtitle TEXT,
       use_file_name_subtitle INTEGER NOT NULL DEFAULT 1,
+      subtitle_mode TEXT,
+      metadata_title TEXT,
+      youtube_id TEXT,
+      youtube_url TEXT,
+      poster_url TEXT,
       text_content TEXT,
       text_layout TEXT DEFAULT 'CENTER',
       text_html TEXT,
@@ -317,6 +328,13 @@ export async function initStore() {
   try {
     await db.$executeRawUnsafe(`ALTER TABLE users ADD COLUMN is_global_admin INTEGER NOT NULL DEFAULT 0`);
   } catch {}
+  for (const column of ["subtitle_mode", "metadata_title", "youtube_id", "youtube_url", "poster_url"]) {
+    try {
+      await db.$executeRawUnsafe(`ALTER TABLE slides ADD COLUMN ${column} TEXT`);
+    } catch {
+      // Already present.
+    }
+  }
   try {
     await db.$executeRawUnsafe(`ALTER TABLE slides ADD COLUMN asset_thumb240_url TEXT`);
   } catch {}
@@ -747,6 +765,11 @@ function mapSlide(row: SlideRow) {
     originalFileName: row.originalFileName,
     customSubtitle: row.customSubtitle,
     useFileNameSubtitle: Boolean(row.useFileNameSubtitle),
+    subtitleMode: row.subtitleMode,
+    metadataTitle: row.metadataTitle,
+    youtubeId: row.youtubeId,
+    youtubeUrl: row.youtubeUrl,
+    posterUrl: row.posterUrl,
     textContent: row.textContent,
     textLayout: normalizedLayout,
     textHtml: row.textHtml,
@@ -898,6 +921,11 @@ export async function getShowById(showId: string) {
         original_file_name as originalFileName,
         custom_subtitle as customSubtitle,
         use_file_name_subtitle as useFileNameSubtitle,
+        subtitle_mode as subtitleMode,
+        metadata_title as metadataTitle,
+        youtube_id as "youtubeId",
+        youtube_url as "youtubeUrl",
+        poster_url as posterUrl,
         text_content as textContent,
         text_layout as textLayout,
         text_html as textHtml,
@@ -1279,6 +1307,11 @@ export async function createSlide(
     originalFileName?: string;
     customSubtitle?: string;
     useFileNameSubtitle?: boolean;
+    subtitleMode?: SubtitleMode;
+    metadataTitle?: string | null;
+    youtubeId?: string;
+    youtubeUrl?: string;
+    posterUrl?: string | null;
     textContent?: string;
     textLayout?: "CENTER" | "SPLIT" | "LOWER_THIRD" | "CUSTOM";
     textHtml?: string;
@@ -1317,8 +1350,8 @@ export async function createSlide(
         use_file_name_subtitle, text_content, text_layout, text_html, text_css, text_blocks, redirect_url, duration_ms,
         transition_ms, approval_status, uploaded_by, approved_by, approved_at,
         asset_original_filename, asset_original_url,
-        asset_local4k_url, asset_webfhd_url, asset_thumb240_url
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        asset_local4k_url, asset_webfhd_url, asset_thumb240_url, subtitle_mode, metadata_title, youtube_id, youtube_url, poster_url
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `,
     id,
     showId,
@@ -1343,7 +1376,12 @@ export async function createSlide(
     input.asset?.originalUrl || null,
     input.asset?.local4kUrl || null,
     input.asset?.webFhdUrl || null,
-    input.asset?.thumb240Url || null
+    input.asset?.thumb240Url || null,
+    input.subtitleMode ?? null,
+    input.metadataTitle ?? null,
+    input.youtubeId ?? null,
+    input.youtubeUrl ?? null,
+    input.posterUrl ?? null
   );
 
   await db.$executeRawUnsafe(
@@ -1443,6 +1481,11 @@ export async function getSlideById(slideId: string) {
         original_file_name as originalFileName,
         custom_subtitle as customSubtitle,
         use_file_name_subtitle as useFileNameSubtitle,
+        subtitle_mode as subtitleMode,
+        metadata_title as metadataTitle,
+        youtube_id as "youtubeId",
+        youtube_url as "youtubeUrl",
+        poster_url as posterUrl,
         text_content as textContent,
         text_layout as textLayout,
         text_html as textHtml,
@@ -1523,6 +1566,11 @@ export async function updateSlide(
   patch: Partial<{
     customSubtitle: string | null;
     useFileNameSubtitle: boolean;
+    subtitleMode: SubtitleMode;
+    metadataTitle: string | null;
+    youtubeId: string;
+    youtubeUrl: string;
+    posterUrl: string | null;
     textContent: string | null;
     textLayout: "CENTER" | "SPLIT" | "LOWER_THIRD" | "CUSTOM" | null;
     textHtml: string | null;
@@ -1535,7 +1583,8 @@ export async function updateSlide(
     assetLocal4kUrl: string | null;
     assetWebFhdUrl: string | null;
     assetThumb240Url: string | null;
-  }>
+  }>,
+  expectedYouTubeId?: string
 ) {
   await initStore();
 
@@ -1545,6 +1594,11 @@ export async function updateSlide(
   const map: Array<[keyof typeof patch, string, (v: unknown) => unknown]> = [
     ["customSubtitle", "custom_subtitle", (v) => v],
     ["useFileNameSubtitle", "use_file_name_subtitle", (v) => (v ? 1 : 0)],
+    ["subtitleMode", "subtitle_mode", (v) => v],
+    ["metadataTitle", "metadata_title", (v) => v],
+    ["youtubeId", "youtube_id", (v) => v],
+    ["youtubeUrl", "youtube_url", (v) => v],
+    ["posterUrl", "poster_url", (v) => v],
     ["textContent", "text_content", (v) => v],
     ["textLayout", "text_layout", (v) => v],
     ["textHtml", "text_html", (v) => v],
@@ -1570,13 +1624,14 @@ export async function updateSlide(
     return getSlideById(slideId);
   }
 
-  await db.$executeRawUnsafe(
-    `UPDATE slides SET ${assignments.join(", ")} WHERE id = ?`,
+  const updated = await db.$executeRawUnsafe(
+    `UPDATE slides SET ${assignments.join(", ")} WHERE id = ?${expectedYouTubeId ? " AND youtube_id = ?" : ""}`,
     ...values,
-    slideId
+    slideId,
+    ...(expectedYouTubeId ? [expectedYouTubeId] : [])
   );
 
-  return getSlideById(slideId);
+  return updated ? getSlideById(slideId) : null;
 }
 
 export async function updateSlideImageCrop(
@@ -1706,8 +1761,8 @@ export async function createSlideAtPosition(
         use_file_name_subtitle, text_content, text_layout, text_html, text_css, text_blocks, redirect_url, duration_ms,
         transition_ms, approval_status, uploaded_by, approved_by, approved_at,
         asset_original_filename, asset_original_url,
-        asset_local4k_url, asset_webfhd_url, asset_thumb240_url
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        asset_local4k_url, asset_webfhd_url, asset_thumb240_url, subtitle_mode, metadata_title, youtube_id, youtube_url, poster_url
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `,
     id,
     showId,
@@ -1732,7 +1787,12 @@ export async function createSlideAtPosition(
     input.asset?.originalUrl || null,
     input.asset?.local4kUrl || null,
     input.asset?.webFhdUrl || null,
-    input.asset?.thumb240Url || null
+    input.asset?.thumb240Url || null,
+    input.subtitleMode ?? null,
+    input.metadataTitle ?? null,
+    input.youtubeId ?? null,
+    input.youtubeUrl ?? null,
+    input.posterUrl ?? null
   );
 
   return { id, position };
@@ -1867,6 +1927,11 @@ export async function autosortSlides(showId: string, mode: "NAME" | "DATE") {
         original_file_name as originalFileName,
         custom_subtitle as customSubtitle,
         use_file_name_subtitle as useFileNameSubtitle,
+        subtitle_mode as subtitleMode,
+        metadata_title as metadataTitle,
+        youtube_id as "youtubeId",
+        youtube_url as "youtubeUrl",
+        poster_url as posterUrl,
         text_content as textContent,
         text_layout as textLayout,
         text_html as textHtml,

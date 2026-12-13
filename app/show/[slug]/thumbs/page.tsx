@@ -1,3 +1,4 @@
+import { resolveSlideSubtitle } from "@/lib/slide-media";
 import { notFound } from "next/navigation";
 import Link from "next/link";
 import { withBrandDefaults } from "@/lib/brand-defaults";
@@ -127,10 +128,10 @@ export default async function ShowThumbsPage({ params, searchParams }: PageProps
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6">
         {protectedShow.slides.map((slide, index) => {
           const label =
-            slide.customSubtitle?.trim() ||
+            resolveSlideSubtitle(slide) ||
             formatLabel(slide.originalFileName || slide.asset?.originalFilename || "") ||
             `Slide ${index + 1}`;
-          const thumb =
+          const thumb = slide.type === "VIDEO" ? slide.posterUrl :
             slide.asset?.thumb240Url ||
             slide.asset?.webFhdUrl ||
             slide.asset?.local4kUrl ||
@@ -154,12 +155,12 @@ export default async function ShowThumbsPage({ params, searchParams }: PageProps
                 className="block hover:opacity-95"
               >
               <div className="aspect-video overflow-hidden rounded bg-black">
-                {slide.type === "IMAGE" || slide.type === "VIDEO" ? (
+                {thumb && (slide.type === "IMAGE" || slide.type === "VIDEO") ? (
                   <img src={thumb} alt={label} className="h-full w-full object-contain" />
                 ) : slide.type === "TEXT" ? (
                   <div className="flex h-full items-center justify-center text-xs text-slate-300">Text</div>
                 ) : (
-                  <div className="flex h-full items-center justify-center text-xs text-slate-300">Redirect</div>
+                  <div className="flex h-full items-center justify-center text-xs text-slate-300">{slide.type === "VIDEO" ? "Video" : "Redirect"}</div>
                 )}
               </div>
               <div className="mt-2 truncate text-xs text-slate-200">{label}</div>

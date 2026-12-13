@@ -3,7 +3,8 @@
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { WatermarkPositionPreview } from "@/components/slideshow/watermark-position-preview";
 import { ImageCropDialog } from "@/components/slideshow/image-crop-dialog";
-import { SlideshowPlayer } from "@/components/slideshow/player";
+import { VideoPosterDialog } from "@/components/slideshow/video-poster-dialog";
+import { getSubtitleMode, parseYouTubeLink, resolveSlideSubtitle, youtubeWatchUrl, type SubtitleMode } from "@/lib/slide-media";
 import { TextSlideEditor } from "@/components/slideshow/text-slide-editor";
 import { resolveSubtitleRenderStyle, SUBTITLE_PRESETS, subtitleStyleToReactStyle } from "@/lib/subtitle-style";
 import {
@@ -52,6 +53,7 @@ type ShowListItem = {
 
 type ShowDetail = {
   id: string;
+  publishRevision: string;
   slug: string;
   title: string;
   description: string | null;
@@ -90,6 +92,11 @@ type ShowDetail = {
     originalFileName: string | null;
     customSubtitle: string | null;
     useFileNameSubtitle: boolean;
+    subtitleMode?: SubtitleMode | null;
+    metadataTitle?: string | null;
+    youtubeId?: string | null;
+    youtubeUrl?: string | null;
+    posterUrl?: string | null;
     textContent: string | null;
     textLayout?: "CENTER" | "SPLIT" | "LOWER_THIRD" | "CUSTOM";
     textHtml?: string | null;
@@ -202,6 +209,8 @@ type WebPublishResult = {
   uploadBytes?: number;
 };
 
+type PublishedRevision = { folderUrl: string; revision: string };
+
 type WebPublishProgress = {
   stage: "export" | "compare" | "upload" | "originals" | "finalize" | "show_ready" | "done";
   message: string;
@@ -236,6 +245,7 @@ type ShowDefaults = {
 const SHOW_DEFAULTS_STORAGE_KEY = "slideshow-pro:show-defaults";
 const PUBLISH_SETTINGS_STORAGE_KEY = "slideshow-pro:publish-settings";
 const PUBLISHED_URLS_STORAGE_KEY = "slideshow-pro:published-urls";
+const PUBLISHED_REVISIONS_STORAGE_KEY = "slideshow-pro:published-revisions";
 export default function HomePage() {
   const [sessionUser, setSessionUser] = useState<SessionUser | null>(null);
   const [sessionLoading, setSessionLoading] = useState(true);
@@ -244,6 +254,7 @@ export default function HomePage() {
 
   const [shows, setShows] = useState<ShowListItem[]>([]);
   const [activeShowId, setActiveShowId] = useState<string | null>(null);
+  const selectedShowId = useRef<string | null>(null);
   const [activeShow, setActiveShow] = useState<ShowDetail | null>(null);
   const [shareData, setShareData] = useState<ShareData | null>(null);
 
@@ -363,18 +374,30 @@ export default function HomePage() {
   const [publishApiKey, setPublishApiKey] = useState("");
   const [showPublicBaseUrl, setShowPublicBaseUrl] = useState("");
   const [publishedFolderByShowId, setPublishedFolderByShowId] = useState<Record<string, string>>({});
+  const [publishedRevisions, setPublishedRevisions] = useState<Record<string, PublishedRevision>>({});
   const webPublishBusyRef = useRef(false);
   const backgroundPublishTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [previewStartSlideId, setPreviewStartSlideId] = useState<string | null>(null);
-  const [localPreviewOpen, setLocalPreviewOpen] = useState(false);
+  const playerFrame = useRef<HTMLIFrameElement>(null);
+  const pendingPlayerFocus = useRef<{ showId: string; expectedFocus: Element } | null>(null);
+  const previewStartSlideId = useRef<string | null>(null);
+  const [previewRevision, setPreviewRevision] = useState(0);
+  const [playerFullscreen, setPlayerFullscreen] = useState(false);
+  const [showSearch, setShowSearch] = useState("");
+  const [posterSlide, setPosterSlide] = useState<ShowDetail["slides"][number] | null>(null);
+  const attemptedPosters = useRef(new Set<string>());
+  const [youtubeUrl, setYoutubeUrl] = useState("");
+  const [editingYouTubeSlideId, setEditingYouTubeSlideId] = useState<string | null>(null);
+  const [youtubeError, setYoutubeError] = useState("");
+  const [youtubeBusy, setYoutubeBusy] = useState(false);
   const [sharePanelOpen, setSharePanelOpen] = useState(false);
   const [mediaTab, setMediaTab] = useState<"slides" | "audio">("slides");
-  const [slideCreatorMode, setSlideCreatorMode] = useState<"TEXT" | "REDIRECT" | null>(null);
+  const [slideCreatorMode, setSlideCreatorMode] = useState<"TEXT" | "REDIRECT" | "YOUTUBE" | null>(null);
   const [slideFileDropActive, setSlideFileDropActive] = useState(false);
   const [trackFileDropActive, setTrackFileDropActive] = useState(false);
   const [slideFileDropTarget, setSlideFileDropTarget] = useState<{ slideId: string; side: "before" | "after" } | null>(null);
   const [trackFileDropTarget, setTrackFileDropTarget] = useState<{ trackId: string; side: "before" | "after" } | null>(null);
   const [slideInsertMenuTarget, setSlideInsertMenuTarget] = useState<{ slideId: string; side: "before" | "after" } | null>(null);
+  const slideInsertMenuButton = useRef<HTMLButtonElement | null>(null);
   const [pendingMediaInsertTarget, setPendingMediaInsertTarget] = useState<{ slideId: string; side: "before" | "after" } | null>(null);
   const [slideCreateTarget, setSlideCreateTarget] = useState<{ slideId: string; side: "before" | "after" } | null>(null);
   const [locationOrigin, setLocationOrigin] = useState("");
@@ -419,19 +442,25 @@ export default function HomePage() {
     }
   }
 
-  async function loadShows() {
+  function changeActiveShow(showId: string | null) {
+    selectedShowId.current = showId;
+    if (pendingPlayerFocus.current?.showId !== showId) pendingPlayerFocus.current = null;
+    setActiveShowId(showId);
+  }
+
+  async function loadShows({ focusInitialShow = false } = {}) {
     const response = await fetch("/api/slideshows");
     if (!response.ok) return;
 
     const data = (await response.json()) as { shows: ShowListItem[] };
     setShows(data.shows);
 
-    if (!activeShowId && data.shows.length) {
-      setActiveShowId(data.shows[0].id);
-    }
-
-    if (activeShowId && !data.shows.some((item) => item.id === activeShowId)) {
-      setActiveShowId(data.shows[0]?.id ?? null);
+    if (!data.shows.some((item) => item.id === selectedShowId.current)) {
+      const firstShowId = data.shows[0]?.id ?? null;
+      if (focusInitialShow && firstShowId) {
+        pendingPlayerFocus.current = { showId: firstShowId, expectedFocus: document.body };
+      }
+      changeActiveShow(firstShowId);
     }
   }
 
@@ -453,17 +482,15 @@ export default function HomePage() {
     if (!response.ok) return null;
 
     const data = (await response.json()) as { show: ShowDetail };
+    if (selectedShowId.current !== showId) return null;
     setActiveShow(data.show);
+    setPreviewRevision((current) => current + 1);
     setSelectedSlideIds((current) =>
       current.filter((id) => data.show.slides.some((slide) => slide.id === id))
     );
     const shareResponse = await fetch(`/api/public/slideshows/${encodeURIComponent(data.show.slug)}/share`);
-    if (shareResponse.ok) {
-      const sharePayload = (await shareResponse.json()) as { share: ShareData };
-      setShareData(sharePayload.share);
-    } else {
-      setShareData(null);
-    }
+    const sharePayload = shareResponse.ok ? (await shareResponse.json()) as { share: ShareData } : null;
+    if (selectedShowId.current === showId) setShareData(sharePayload?.share ?? null);
     return data.show;
   }
 
@@ -659,6 +686,16 @@ export default function HomePage() {
     }
   }
 
+  function rememberPublishedRevision(showId: string, revision: PublishedRevision | null) {
+    setPublishedRevisions((current) => {
+      const next = { ...current };
+      if (revision) next[showId] = revision;
+      else delete next[showId];
+      window.localStorage.setItem(PUBLISHED_REVISIONS_STORAGE_KEY, JSON.stringify(next));
+      return next;
+    });
+  }
+
   async function publishShowWebsite(showId: string, options?: { background?: boolean }) {
     const credentials = { siteUrl: publishSiteUrl.trim(), apiKey: publishApiKey.trim(), showPublicBaseUrl: showPublicBaseUrl.trim() };
     if (!credentials.apiKey || !credentials.siteUrl) {
@@ -792,19 +829,23 @@ export default function HomePage() {
 
           if (eventName === "done") {
             sawDone = true;
-            const donePayload = payload as { publish?: WebPublishResult };
+            const donePayload = payload as { publish?: WebPublishResult; publishRevision?: string };
             if (donePayload.publish) {
               setWebPublishResult(donePayload.publish);
               const publishedExport = donePayload.publish.export;
               setWebExportResult("fileName" in publishedExport ? publishedExport : null);
-              if (donePayload.publish.folderUrl) {
+              const { folderUrl } = donePayload.publish;
+              if (folderUrl) {
                 setPublishedFolderByShowId((current) => {
-                  const next = { ...current, [showId]: donePayload.publish!.folderUrl };
+                  const next = { ...current, [showId]: folderUrl };
                   if (typeof window !== "undefined") {
                     window.localStorage.setItem(PUBLISHED_URLS_STORAGE_KEY, JSON.stringify(next));
                   }
                   return next;
                 });
+                if (typeof donePayload.publishRevision === "string") {
+                  rememberPublishedRevision(showId, { folderUrl, revision: donePayload.publishRevision });
+                }
               }
               const uploaded = donePayload.publish.uploadedFiles ?? 0;
               const skipped = donePayload.publish.skippedFiles ?? 0;
@@ -887,7 +928,10 @@ export default function HomePage() {
         window.localStorage.setItem(PUBLISHED_URLS_STORAGE_KEY, JSON.stringify(next));
         return next;
       });
-      if (revoke) setWebPublishResult((current) => current?.folderUrl === url ? null : current);
+      if (revoke) {
+        rememberPublishedRevision(show.id, null);
+        setWebPublishResult((current) => current?.folderUrl === url ? null : current);
+      }
       setShowSettingsMessage(t(locale, revoke ? "publishPrivateRevoked" : "publishVisibilityDone"));
     } catch (error) {
       setShowSettingsMessage(error instanceof Error ? error.message : String(error));
@@ -1160,7 +1204,7 @@ export default function HomePage() {
   }
 
   async function openShowSettings(showId: string) {
-    setActiveShowId(showId);
+    changeActiveShow(showId);
     const loaded = await loadShow(showId);
     if (!loaded) return;
     let library: SavedSubtitlePreset[] = [];
@@ -1339,34 +1383,32 @@ export default function HomePage() {
     forceCloseShowSettings();
   }
 
-  function resolveOnlineShowUrl(show: ShowDetail) {
-    const published = publishedFolderByShowId[show.id] || webPublishResult?.folderUrl || "";
-    if (published.trim()) return published.trim();
-    if (resolveShowAccessMode(show) !== "public") return "";
-    try {
-      return showPublicBaseUrl.trim()
-        ? `${securePublishTarget(showPublicBaseUrl)}/${encodeURIComponent(show.slug)}/`
-        : "";
-    } catch {
-      return "";
+  function focusPlayerForSelectedShow(showId: string, frame: HTMLIFrameElement) {
+    const request = pendingPlayerFocus.current;
+    if (request?.showId !== showId || selectedShowId.current !== showId) return;
+    const preview = frame.contentDocument;
+    if (preview?.URL !== frame.src || preview.readyState !== "complete") return;
+    const player = preview.getElementById("sp-root");
+    if (!player) return;
+
+    pendingPlayerFocus.current = null;
+    if (document.activeElement === request.expectedFocus) player.focus({ preventScroll: true });
+  }
+
+  function selectShowFromList(showId: string, trigger: HTMLButtonElement) {
+    trigger.focus({ preventScroll: true });
+    pendingPlayerFocus.current = { showId, expectedFocus: trigger };
+    changeActiveShow(showId);
+    if (activeShow?.id === showId && playerFrame.current) {
+      focusPlayerForSelectedShow(showId, playerFrame.current);
     }
   }
 
-  function focusEditorPreview(slideId: string) {
-    // Reset first so re-clicking the same slide still jumps the player.
-    setPreviewStartSlideId(null);
-    window.setTimeout(() => setPreviewStartSlideId(slideId), 0);
-  }
-
-  function openLocalPreview(slideId?: string | null) {
-    if (slideId) setPreviewStartSlideId(slideId);
-    setLocalPreviewOpen(true);
-  }
-
-  function openOnlinePublicView() {
-    if (!activeShow) return;
-    const url = resolveOnlineShowUrl(activeShow);
-    if (url) window.open(url, "_blank", "noopener,noreferrer");
+  function focusEditorPreview(slideId: string, focus = true) {
+    previewStartSlideId.current = slideId;
+    const frame = playerFrame.current;
+    if (focus) frame?.focus({ preventScroll: true });
+    frame?.contentWindow?.postMessage({ type: "slideshow-pro-editor-slide", id: slideId, focus }, "*");
   }
 
   async function createShow(event: React.FormEvent<HTMLFormElement>) {
@@ -1398,7 +1440,7 @@ export default function HomePage() {
     setNewTitle("");
     setShowCreateOpen(false);
     await loadShows();
-    setActiveShowId(createdShowId);
+    changeActiveShow(createdShowId);
   }
 
   async function cleanupOrphanMedia() {
@@ -1493,7 +1535,7 @@ export default function HomePage() {
 
     if (activeShowId === showId) {
       setActiveShow(null);
-      setActiveShowId(null);
+      changeActiveShow(null);
     }
 
     await loadShows();
@@ -2047,7 +2089,7 @@ export default function HomePage() {
   function startInlineTitleEdit(slide: ShowDetail["slides"][number]) {
     const defaultLabel = formatMediaLabel(slide.originalFileName || slide.asset?.originalFilename || "");
     setEditingSlideTitleId(slide.id);
-    setEditingSlideTitleValue(slide.customSubtitle || defaultLabel || "");
+    setEditingSlideTitleValue(slide.customSubtitle || resolveSlideSubtitle(slide) || defaultLabel || "");
   }
 
   function cancelInlineTitleEdit() {
@@ -2064,13 +2106,98 @@ export default function HomePage() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         customSubtitle: next || null,
-        useFileNameSubtitle: !next
+        subtitleMode: "CUSTOM"
       })
     });
 
-    if (!response.ok) return;
+    if (!response.ok) {
+      setUploadMessage(await response.text());
+      return;
+    }
     await loadShow(activeShow.id);
     cancelInlineTitleEdit();
+  }
+
+  async function changeSubtitleMode(slide: ShowDetail["slides"][number], mode: SubtitleMode) {
+    if (!activeShow) return;
+    if (mode === "CUSTOM" && !slide.customSubtitle?.trim()) {
+      startInlineTitleEdit(slide);
+      return;
+    }
+    const response = await fetch(`/api/slides/${encodeURIComponent(slide.id)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ subtitleMode: mode })
+    });
+    if (response.ok) await loadShow(activeShow.id);
+    else setUploadMessage(await response.text());
+  }
+
+  function openYouTubeDialog(
+    { target = null, slide }: { target?: typeof slideCreateTarget; slide?: ShowDetail["slides"][number] } = {}
+  ) {
+    setEditingYouTubeSlideId(slide?.id ?? null);
+    setYoutubeUrl(slide?.youtubeId ? slide.youtubeUrl ?? youtubeWatchUrl(slide.youtubeId).href : "");
+    setYoutubeError("");
+    setSlideCreateTarget(target);
+    setSlideInsertMenuTarget(null);
+    setSlideCreatorMode("YOUTUBE");
+  }
+
+  function cancelSlideInsert() {
+    setSlideInsertMenuTarget(null);
+    slideInsertMenuButton.current?.focus({ preventScroll: true });
+  }
+
+  function closeYouTubeDialog() {
+    setSlideCreatorMode(null);
+    setSlideCreateTarget(null);
+    setEditingYouTubeSlideId(null);
+  }
+
+  async function saveYouTubeSlide(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!activeShow || youtubeBusy) return;
+    const link = parseYouTubeLink(youtubeUrl);
+    if (!link) {
+      setYoutubeError(t(locale, "youtubeInvalid"));
+      return;
+    }
+    setYoutubeBusy(true);
+    setYoutubeError("");
+    try {
+      const endpoint = editingYouTubeSlideId
+        ? `/api/slides/${encodeURIComponent(editingYouTubeSlideId)}`
+        : `/api/slideshows/${encodeURIComponent(activeShow.id)}/slides`;
+      const response = await fetch(endpoint, {
+        method: editingYouTubeSlideId ? "PATCH" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ youtubeUrl: link.url })
+      });
+      if (!response.ok) throw new Error(await response.text());
+      const { slide } = await response.json() as { slide: { id: string } };
+      if (selectedShowId.current !== activeShow.id) return;
+      if (!editingYouTubeSlideId && slideCreateTarget) {
+        await placeNewSlides(slideCreateTarget.slideId, slideCreateTarget.side, [slide.id]);
+      }
+      previewStartSlideId.current = slide.id;
+      closeYouTubeDialog();
+      await loadShow(activeShow.id);
+      await loadShows();
+    } catch (error) {
+      setYoutubeError(error instanceof Error ? error.message : t(locale, "unknownError"));
+    } finally {
+      setYoutubeBusy(false);
+    }
+  }
+
+  async function saveVideoPoster(form: FormData) {
+    if (!posterSlide || !activeShow) return;
+    const response = await fetch(`/api/slides/${encodeURIComponent(posterSlide.id)}/poster`, { method: "POST", body: form });
+    if (!response.ok) throw new Error(t(locale, "posterFailed"));
+    previewStartSlideId.current = posterSlide.id;
+    setPosterSlide(null);
+    await loadShow(activeShow.id);
   }
 
   async function saveImageCrop(crop: { x: number; y: number; zoom: number }) {
@@ -2088,7 +2215,7 @@ export default function HomePage() {
 
     const slideId = cropSlide.id;
     setCropSlide(null);
-    setPreviewStartSlideId(slideId);
+    focusEditorPreview(slideId);
     await loadShow(activeShow.id);
     setUploadMessage(t(locale, "cropSaved"));
   }
@@ -2112,7 +2239,7 @@ export default function HomePage() {
       return;
     }
     setSelectedSlideIds((current) => current.filter((id) => id !== slideId));
-    if (previewStartSlideId === slideId) setPreviewStartSlideId(null);
+    if (previewStartSlideId.current === slideId) previewStartSlideId.current = null;
     await loadShow(activeShow.id);
     await loadShows();
   }
@@ -2148,7 +2275,7 @@ export default function HomePage() {
       const result = (await response.json()) as { removed?: number };
       setSelectedSlideIds([]);
       setSelectionAnchorId(null);
-      setPreviewStartSlideId(null);
+      previewStartSlideId.current = null;
       await loadShow(activeShow.id);
       await loadShows();
       setUploadMessage(t(locale, "removeSelectedDone", { n: result.removed ?? ids.length }));
@@ -2194,7 +2321,7 @@ export default function HomePage() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             customSubtitle: next || null,
-            useFileNameSubtitle: !next
+            subtitleMode: next ? "CUSTOM" : "NONE"
           })
         });
         if (!response.ok) {
@@ -2606,8 +2733,7 @@ export default function HomePage() {
     if (typeof window === "undefined") return;
     try {
       const raw = window.localStorage.getItem(PUBLISH_SETTINGS_STORAGE_KEY);
-      if (!raw) return;
-      const parsed = JSON.parse(raw) as Partial<PublishTargetSettings>;
+      const parsed = JSON.parse(raw ?? "{}") as Partial<PublishTargetSettings>;
       if (typeof parsed.siteUrl === "string" && parsed.siteUrl.trim()) {
         setPublishSiteUrl(parsed.siteUrl.trim());
       }
@@ -2632,11 +2758,18 @@ export default function HomePage() {
     } catch {
       // Ignore malformed published URL map.
     }
+
+    try {
+      const parsed = JSON.parse(window.localStorage.getItem(PUBLISHED_REVISIONS_STORAGE_KEY) ?? "{}");
+      if (parsed && typeof parsed === "object") setPublishedRevisions(parsed);
+    } catch {
+      // Older sessions may have links without saved revisions.
+    }
   }, []);
 
   useEffect(() => {
     if (!sessionUser) return;
-    void loadShows();
+    void loadShows({ focusInitialShow: true });
     void loadTemplates();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionUser?.id]);
@@ -2645,8 +2778,7 @@ export default function HomePage() {
     if (!sessionUser || !activeShowId) {
       setActiveShow(null);
       cancelInlineTitleEdit();
-      setPreviewStartSlideId(null);
-      setLocalPreviewOpen(false);
+      previewStartSlideId.current = null;
       setSharePanelOpen(false);
       setMediaTab("slides");
       setSlideCreatorMode(null);
@@ -2657,7 +2789,8 @@ export default function HomePage() {
     }
 
     cancelInlineTitleEdit();
-    setPreviewStartSlideId(null);
+    setPosterSlide(null);
+    previewStartSlideId.current = null;
     setSharePanelOpen(false);
     setMediaTab("slides");
     setSlideCreatorMode(null);
@@ -2679,12 +2812,46 @@ export default function HomePage() {
   }, [activeShow?.id, activeShow?.title, activeShow?.slug]);
 
   useEffect(() => {
-    if (!activeShow) return;
-    const element = document.activeElement;
-    if (element instanceof HTMLElement && element !== document.body) {
-      element.blur();
+    function handlePlayerMessage(event: MessageEvent) {
+      if (event.source !== playerFrame.current?.contentWindow || event.origin !== window.location.origin) return;
+      if (event.data?.type === "slideshow-pro-fullscreen") {
+        setPlayerFullscreen(event.data.mode === "css" && Boolean(event.data.active));
+      }
+      if (event.data?.type === "slideshow-pro-editor-share") setSharePanelOpen(true);
     }
-  }, [activeShow?.id]);
+    window.addEventListener("message", handlePlayerMessage);
+    return () => window.removeEventListener("message", handlePlayerMessage);
+  }, []);
+
+  useEffect(() => {
+    const showId = activeShow?.id;
+    const slides = activeShow?.slides.filter((slide) =>
+      slide.type === "VIDEO" && !slide.posterUrl && slide.asset && !attemptedPosters.current.has(slide.id)
+    );
+    if (!showId || !slides?.length) return;
+    let cancelled = false;
+
+    async function addMissingPosters(showId: string) {
+      let updated = false;
+      for (const slide of slides || []) {
+        if (cancelled) return;
+        const body = new FormData();
+        body.set("automatic", "1");
+        try {
+          const response = await fetch(`/api/slides/${encodeURIComponent(slide.id)}/poster`, { method: "POST", body });
+          if (cancelled) return;
+          attemptedPosters.current.add(slide.id);
+          if (response.ok) updated = true;
+        } catch {
+          attemptedPosters.current.add(slide.id);
+        }
+      }
+      if (!cancelled && updated) await loadShow(showId);
+    }
+    void addMissingPosters(showId);
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeShow?.id, activeShow?.slides]);
 
   useEffect(() => {
     if (!showSettingsOpen || !activeShow) return;
@@ -2719,50 +2886,75 @@ export default function HomePage() {
     );
   }
 
+  const query = showSearch.trim().toLocaleLowerCase(locale);
+  const filteredShows = shows.filter((show) => show.title.toLocaleLowerCase(locale).includes(query));
+  const savedOnlineUrl = activeShow ? publishedFolderByShowId[activeShow.id] : undefined;
+  const onlineUrl = typeof savedOnlineUrl === "string" ? savedOnlineUrl.trim() : "";
+  const lastPublish = activeShow ? publishedRevisions[activeShow.id] : undefined;
+  const publishedRevision = lastPublish?.folderUrl === onlineUrl ? lastPublish.revision : undefined;
+  const needsUpload = Boolean(activeShow?.publishRevision && (onlineUrl
+    ? publishedRevision !== activeShow.publishRevision
+    : activeShow.slides.length > 0 || activeShow.tracks.length > 0));
+  const uploadNotice = needsUpload ? t(locale, onlineUrl && !publishedRevision ? "onlineRevisionUnknown" : "onlineChangesPending") : "";
+
   return (
     <LocaleProvider locale={locale}>
     <main className="min-h-screen w-full bg-slate-950 px-4 py-4 text-slate-100 md:px-6">
-      {activeShow && (
-        <section className="mb-4 rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="min-w-0">
-              <h2 className="text-xl font-semibold">{activeShow.title}</h2>
-              <p className="text-sm text-slate-300">Slug: /show/{activeShow.slug}</p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <Button variant="outline" onClick={() => openLocalPreview(null)}>
-                {t(locale, "preview")}
-              </Button>
-              <Button onClick={openOnlinePublicView} title={resolveOnlineShowUrl(activeShow)}>
-                {t(locale, "publicView")}
-              </Button>
-              <Button variant="outline" onClick={() => setSharePanelOpen((current) => !current)}>
-                {t(locale, "share")}
-              </Button>
-            </div>
+      <header className="mb-4 rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
+        <div className="grid items-center gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1.35fr)_minmax(0,1fr)]">
+          <div className="flex min-w-0 items-center gap-2">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={DEFAULT_BRAND_LOGO_URL} alt="" className="h-8 w-8 shrink-0 object-contain" />
+            <h1 className="truncate text-lg font-semibold">{APP_TITLE}</h1>
           </div>
-          <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
-            <span className="text-slate-400">{t(locale, "onlineLink")}:</span>
-            <div className="grid min-w-[280px] flex-1 grid-cols-[1fr,auto] overflow-hidden rounded border border-slate-700 bg-slate-950">
-              <input
-                readOnly
-                value={resolveOnlineShowUrl(activeShow)}
-                className="w-full bg-transparent px-2 py-1.5 text-xs text-slate-200 outline-none"
-              />
-              <button
-                type="button"
-                className="border-l border-slate-700 px-2 text-slate-200 hover:bg-slate-800"
-                aria-label={t(locale, "copy")}
-                title={t(locale, "copy")}
-                onClick={() => void copyText(resolveOnlineShowUrl(activeShow))}
-              >
-                <svg viewBox="0 0 24 24" className="h-4 w-4 fill-none stroke-current stroke-2" aria-hidden="true">
-                  <rect x="9" y="9" width="11" height="11" rx="2" />
-                  <path d="M5 15V5a1 1 0 0 1 1-1h10" />
-                </svg>
-              </button>
+          {activeShow && (
+            <>
+              <h2 className="break-words text-center text-xl font-semibold">{activeShow.title}</h2>
+              <div className="flex flex-wrap justify-end gap-2">
+                {onlineUrl && (
+                  <Button
+                    onClick={() => window.open(onlineUrl, "_blank", "noopener,noreferrer")}
+                    className={needsUpload ? "bg-red-700 hover:bg-red-600" : undefined}
+                    title={uploadNotice || onlineUrl}
+                    aria-describedby={needsUpload ? "online-publish-status" : undefined}
+                  >
+                    {t(locale, "publicView")}
+                  </Button>
+                )}
+                <span id="online-publish-status" role="status" className="sr-only">{uploadNotice}</span>
+                <Button variant="outline" onClick={() => setSharePanelOpen((current) => !current)}>
+                  {t(locale, "share")}
+                </Button>
+              </div>
+            </>
+          )}
+        </div>
+        {activeShow && <>
+          {onlineUrl && (
+            <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+              <span className="text-slate-400">{t(locale, "onlineLink")}:</span>
+              <div className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr),auto] overflow-hidden rounded border border-slate-700 bg-slate-950">
+                <input
+                  readOnly
+                  aria-label={t(locale, "onlineLink")}
+                  value={onlineUrl}
+                  className="w-full bg-transparent px-2 py-1.5 text-xs text-slate-200 outline-none"
+                />
+                <button
+                  type="button"
+                  className="border-l border-slate-700 px-2 text-slate-200 hover:bg-slate-800"
+                  aria-label={t(locale, "copy")}
+                  title={t(locale, "copy")}
+                  onClick={() => void copyText(onlineUrl)}
+                >
+                  <svg viewBox="0 0 24 24" className="h-4 w-4 fill-none stroke-current stroke-2" aria-hidden="true">
+                    <rect x="9" y="9" width="11" height="11" rx="2" />
+                    <path d="M5 15V5a1 1 0 0 1 1-1h10" />
+                  </svg>
+                </button>
+              </div>
             </div>
-          </div>
+          )}
           {(uploadMessage || uploadProgress) && (
             <div className="mt-3 space-y-1.5">
               {uploadMessage && <p className="text-xs text-slate-300">{uploadMessage}</p>}
@@ -2778,74 +2970,72 @@ export default function HomePage() {
               )}
             </div>
           )}
-        </section>
-      )}
+        </>}
+      </header>
 
-      <div className="mb-4 grid gap-4 xl:grid-cols-[360px,1fr]">
-        <aside className="space-y-3 rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-2">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={DEFAULT_BRAND_LOGO_URL}
-                alt=""
-                className="h-8 w-8 shrink-0 object-contain"
-              />
-              <h1 className="truncate text-lg font-semibold">{APP_TITLE}</h1>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                className="rounded-md border border-slate-700 px-2.5 py-1.5 text-sm hover:bg-slate-800"
-                onClick={() => setShowCreateOpen(true)}
-                title={t(locale, "newShow")}
-              >
-                +
-              </button>
-              <button
-                type="button"
-                className="rounded-md border border-slate-700 px-2.5 py-1.5 text-sm hover:bg-slate-800"
-                onClick={() => setDefaultsDialogOpen(true)}
-                title={t(locale, "defaults")}
-              >
-                ⚙
-              </button>
-            </div>
-          </div>
-
-          <div className="space-y-2">
-            {shows.map((show) => (
-              <div key={show.id} className="grid grid-cols-[1fr,auto] gap-2">
+      <div className="mb-4 grid items-stretch gap-4 lg:grid-cols-[minmax(240px,340px)_minmax(0,1fr)]">
+        <div className="relative min-w-0">
+          <aside className="flex max-h-80 flex-col gap-3 rounded-2xl border border-slate-800 bg-slate-900/70 p-4 lg:absolute lg:inset-0 lg:max-h-none">
+            <div className="flex shrink-0 items-center gap-2">
+              <Input type="search" value={showSearch} onChange={(event) => setShowSearch(event.target.value)}
+                placeholder={t(locale, "searchShows")} aria-label={t(locale, "searchShows")}
+                className="min-w-0 border-slate-700 bg-slate-950" />
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setActiveShowId(show.id)}
-                  className={`w-full rounded-lg border px-3 py-2 text-left text-sm ${
-                    activeShowId === show.id
-                      ? "border-cyan-400 bg-cyan-500/20"
-                      : "border-slate-700 bg-slate-950 hover:bg-slate-800"
-                  }`}
+                  className="rounded-md border border-slate-700 px-2.5 py-1.5 text-sm hover:bg-slate-800"
+                  onClick={() => setShowCreateOpen(true)}
+                  title={t(locale, "newShow")}
                 >
-                  <div className="font-medium">{show.title}</div>
-                  <div className="text-xs text-slate-400">
-                    {show._count.slides} {t(locale, "slides")} · {show._count.tracks} {t(locale, "songs")}
-                    {show.seoIndex ? ` · SEO ${t(locale, "seoOn")}` : ""}
-                  </div>
+                  +
                 </button>
                 <button
                   type="button"
-                  className="rounded-lg border border-slate-700 px-2 text-sm hover:bg-slate-800"
-                  title={t(locale, "showSettings")}
-                  onClick={() => void openShowSettings(show.id)}
+                  className="rounded-md border border-slate-700 px-2.5 py-1.5 text-sm hover:bg-slate-800"
+                  onClick={() => setDefaultsDialogOpen(true)}
+                  title={t(locale, "defaults")}
                 >
                   ⚙
                 </button>
               </div>
-            ))}
-            {shows.length === 0 && <div className="text-sm text-slate-400">{t(locale, "noShows")}</div>}
-          </div>
-        </aside>
+            </div>
 
-        <section className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
+            <div className="min-h-0 flex-1 space-y-2 overflow-y-auto">
+              {filteredShows.map((show) => (
+                <div key={show.id} className="grid grid-cols-[1fr,auto] gap-2">
+                  <button
+                    type="button"
+                    onClick={(event) => selectShowFromList(show.id, event.currentTarget)}
+                    className={`w-full rounded-lg border px-3 py-2 text-left text-sm ${
+                      activeShowId === show.id
+                        ? "border-cyan-400 bg-cyan-500/20"
+                        : "border-slate-700 bg-slate-950 hover:bg-slate-800"
+                    }`}
+                  >
+                    <div className="font-medium">{show.title}</div>
+                    <div className="text-xs text-slate-400">
+                      {show._count.slides} {t(locale, "slides")} · {show._count.tracks} {t(locale, "songs")}
+                      {show.seoIndex ? ` · SEO ${t(locale, "seoOn")}` : ""}
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    className="rounded-lg border border-slate-700 px-2 text-sm hover:bg-slate-800"
+                    title={t(locale, "showSettings")}
+                    onClick={() => void openShowSettings(show.id)}
+                  >
+                    ⚙
+                  </button>
+                </div>
+              ))}
+              {filteredShows.length === 0 && (
+                <div className="text-sm text-slate-400">{t(locale, shows.length ? "noMatchingShows" : "noShows")}</div>
+              )}
+            </div>
+          </aside>
+        </div>
+
+        <section className="min-w-0 rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
           {webPublishBusy && webPublishProgress && (
             <div className="mb-3 grid gap-1 rounded-lg border border-slate-700 bg-slate-950/80 px-3 py-2">
               <div className="flex items-center justify-between gap-2 text-xs text-slate-300">
@@ -2877,7 +3067,27 @@ export default function HomePage() {
             </div>
           )}
           {activeShow ? (
-            <SlideshowPlayer show={activeShow} context="editor" initialSlideId={previewStartSlideId} autoFocus />
+            <div className="aspect-video w-full">
+              <iframe
+                key={activeShow.id}
+                ref={playerFrame}
+                title={activeShow.title}
+                src={`/api/slideshows/${encodeURIComponent(activeShow.id)}/preview?revision=${previewRevision}`}
+                sandbox="allow-scripts allow-same-origin allow-downloads allow-popups"
+                allow="autoplay; fullscreen"
+                allowFullScreen
+                onLoad={(event) => {
+                  setPlayerFullscreen(false);
+                  focusPlayerForSelectedShow(activeShow.id, event.currentTarget);
+                  if (previewStartSlideId.current) {
+                    focusEditorPreview(previewStartSlideId.current, document.activeElement === playerFrame.current);
+                  }
+                }}
+                className={playerFullscreen
+                  ? "fixed inset-0 z-[100] h-[100dvh] w-full bg-black"
+                  : "block h-full w-full rounded-xl bg-black"}
+              />
+            </div>
           ) : (
             <div className="flex min-h-[300px] items-center justify-center text-slate-400">
               {t(locale, "pickOrCreate")}
@@ -2885,6 +3095,18 @@ export default function HomePage() {
           )}
         </section>
       </div>
+
+      {posterSlide && (
+        <VideoPosterDialog
+          key={posterSlide.id}
+          locale={locale}
+          videoUrl={posterSlide.asset?.webFhdUrl || posterSlide.asset?.local4kUrl || posterSlide.asset?.originalUrl}
+          posterUrl={posterSlide.posterUrl}
+          youtube={Boolean(posterSlide.youtubeId)}
+          onSave={saveVideoPoster}
+          onClose={() => setPosterSlide(null)}
+        />
+      )}
 
       {cropSlide?.asset?.originalUrl && (
         <ImageCropDialog
@@ -2898,41 +3120,6 @@ export default function HomePage() {
           onClose={() => setCropSlide(null)}
           onSave={saveImageCrop}
         />
-      )}
-
-      {localPreviewOpen && activeShow && (
-        <div className="fixed inset-0 z-[95] flex flex-col bg-black">
-          <div className="flex items-center justify-between gap-3 border-b border-slate-800 bg-slate-950/95 px-4 py-2">
-            <div className="min-w-0">
-              <p className="truncate text-sm font-medium text-slate-100">Preview · {activeShow.title}</p>
-              <p className="truncate text-xs text-slate-400">{t(locale, "localPreviewHint")}</p>
-            </div>
-            <div className="flex shrink-0 gap-2">
-              <Button variant="outline" size="sm" onClick={openOnlinePublicView}>
-                {t(locale, "openPublicView")}
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  setLocalPreviewOpen(false);
-                  setPreviewStartSlideId(null);
-                }}
-              >
-                {t(locale, "close")}
-              </Button>
-            </div>
-          </div>
-          <div className="min-h-0 flex-1">
-            <SlideshowPlayer
-              show={activeShow}
-              context="editor"
-              mode="fullscreen"
-              initialSlideId={previewStartSlideId}
-              autoFocus
-            />
-          </div>
-        </div>
       )}
 
       {activeShow && (
@@ -2955,9 +3142,10 @@ export default function HomePage() {
               </Button>
               <Button
                 type="button"
-                variant="outline"
+                variant={needsUpload ? "default" : "outline"}
                 size="sm"
-                className="ml-auto"
+                className={needsUpload ? "ml-auto publish-upload-pending" : "ml-auto"}
+                aria-describedby={needsUpload ? "online-publish-status" : undefined}
                 disabled={webPublishBusy || settingsSaving || subtitlePresetBusy || !activeShow}
                 onClick={() => void publishCurrentShow()}
               >
@@ -3008,6 +3196,10 @@ export default function HomePage() {
                   }}
                 >
                   {t(locale, "dropSlidesBrowseFolder")}
+                </button>
+                <button type="button" className="rounded border border-slate-600 bg-slate-900 px-2.5 py-1.5 font-medium text-slate-100 hover:border-cyan-400"
+                  onClick={() => openYouTubeDialog()}>
+                  {t(locale, "addYouTube")}
                 </button>
               </div>
               <p className="mt-2 text-slate-400">{t(locale, "dropSlidesHelp")}</p>
@@ -3167,8 +3359,11 @@ export default function HomePage() {
               )}
 
               {activeShow.slides.map((slide) => {
-                const label = slide.customSubtitle || formatMediaLabel(slide.originalFileName || slide.asset?.originalFilename) || "ohne Titel";
-                const thumb = (slide.cropApplied ? slide.asset?.local4kUrl : null) || slide.asset?.thumb240Url || slide.asset?.webFhdUrl || slide.asset?.local4kUrl || slide.asset?.originalUrl || "";
+                const subtitle = resolveSlideSubtitle(slide);
+                const subtitleMode = getSubtitleMode(slide);
+                const label = subtitle || formatMediaLabel(slide.originalFileName || slide.asset?.originalFilename) || (slide.youtubeId ? "YouTube" : "Video");
+                const thumb = slide.type === "VIDEO" ? slide.posterUrl
+                  : (slide.cropApplied ? slide.asset?.local4kUrl : null) || slide.asset?.thumb240Url || slide.asset?.webFhdUrl || slide.asset?.local4kUrl || slide.asset?.originalUrl;
                 const isEditingTitle = editingSlideTitleId === slide.id;
                 const fileTarget = slideFileDropTarget?.slideId === slide.id ? slideFileDropTarget.side : null;
                 const isSelected = selectedSlideIds.includes(slide.id);
@@ -3206,18 +3401,15 @@ export default function HomePage() {
                         return;
                       }
 
-                      setSelectedSlideIds([]);
-                      setSelectionAnchorId(slide.id);
-
-                      if (slide.type === "TEXT") {
-                        startEditTextSlide(slide);
-                        return;
+                      if (slide.type === "TEXT" || slide.type === "REDIRECT") {
+                        setSelectedSlideIds([]);
+                        setSelectionAnchorId(slide.id);
+                        if (slide.type === "TEXT") startEditTextSlide(slide);
+                        else startEditRedirectSlide(slide);
+                      } else {
+                        toggleSlideSelection(slide.id, false);
+                        focusEditorPreview(slide.id);
                       }
-                      if (slide.type === "REDIRECT") {
-                        startEditRedirectSlide(slide);
-                        return;
-                      }
-                      focusEditorPreview(slide.id);
                     }}
                     onDragStart={(event) => {
                       const movingIds =
@@ -3234,10 +3426,6 @@ export default function HomePage() {
                       );
                       event.dataTransfer.effectAllowed = "move";
                       setDragSlideId(slide.id);
-                      if (!selectedSlideIds.includes(slide.id)) {
-                        setSelectedSlideIds([slide.id]);
-                        setSelectionAnchorId(slide.id);
-                      }
                     }}
                     onDragOver={(event) => {
                       event.preventDefault();
@@ -3270,7 +3458,7 @@ export default function HomePage() {
                       setSlideFileDropTarget(null);
                     }}
                     onDrop={(event) => void handleSlideItemDrop(event, slide.id)}
-                    className={`group relative overflow-hidden rounded-xl border bg-slate-950 ${
+                    className={`group relative rounded-xl border bg-slate-950 ${
                       isSelected
                         ? "border-amber-400 ring-2 ring-amber-500/30"
                         : dropSlideId === slide.id
@@ -3286,25 +3474,33 @@ export default function HomePage() {
                             className="rounded-full border border-slate-600 bg-black/80 px-2 py-0.5 text-xs text-slate-100 hover:border-cyan-400"
                             onClick={(event) => {
                               event.stopPropagation();
+                              slideInsertMenuButton.current = event.currentTarget;
                               const target = { slideId: slide.id, side: "before" as const };
                               setSlideInsertMenuTarget((current) =>
                                 current?.slideId === target.slideId && current.side === target.side ? null : target
                               );
                             }}
                             title={t(locale, "insertBeforeSlide")}
+                            aria-expanded={slideInsertMenuTarget?.slideId === slide.id && slideInsertMenuTarget.side === "before"}
                           >
                             +
                           </button>
                           {slideInsertMenuTarget?.slideId === slide.id && slideInsertMenuTarget.side === "before" && (
-                            <div className="mt-1 w-32 rounded border border-slate-700 bg-slate-900 p-1 shadow-lg">
+                            <div className="absolute left-0 top-full mt-1 w-32 rounded border border-slate-700 bg-slate-900 p-1 shadow-lg">
                               <button type="button" className="block w-full rounded px-2 py-1 text-left text-xs hover:bg-slate-800" onClick={(event) => { event.stopPropagation(); startInsertMediaAt({ slideId: slide.id, side: "before" }); }}>
                                 Bild/Video
+                              </button>
+                              <button type="button" className="block w-full rounded px-2 py-1 text-left text-xs hover:bg-slate-800" onClick={(event) => { event.stopPropagation(); openYouTubeDialog({ target: { slideId: slide.id, side: "before" } }); }}>
+                                YouTube
                               </button>
                               <button type="button" className="block w-full rounded px-2 py-1 text-left text-xs hover:bg-slate-800" onClick={(event) => { event.stopPropagation(); startInsertTextAt({ slideId: slide.id, side: "before" }); }}>
                                 Text
                               </button>
                               <button type="button" className="block w-full rounded px-2 py-1 text-left text-xs hover:bg-slate-800" onClick={(event) => { event.stopPropagation(); startInsertRedirectAt({ slideId: slide.id, side: "before" }); }}>
                                 Redirect
+                              </button>
+                              <button type="button" className="mt-1 block w-full rounded px-2 py-1 text-left text-xs text-slate-300 hover:bg-slate-800" onClick={(event) => { event.stopPropagation(); cancelSlideInsert(); }}>
+                                {t(locale, "cancel")}
                               </button>
                             </div>
                           )}
@@ -3316,25 +3512,33 @@ export default function HomePage() {
                             className="rounded-full border border-slate-600 bg-black/80 px-2 py-0.5 text-xs text-slate-100 hover:border-cyan-400"
                             onClick={(event) => {
                               event.stopPropagation();
+                              slideInsertMenuButton.current = event.currentTarget;
                               const target = { slideId: slide.id, side: "after" as const };
                               setSlideInsertMenuTarget((current) =>
                                 current?.slideId === target.slideId && current.side === target.side ? null : target
                               );
                             }}
                             title={t(locale, "insertAfterSlide")}
+                            aria-expanded={slideInsertMenuTarget?.slideId === slide.id && slideInsertMenuTarget.side === "after"}
                           >
                             +
                           </button>
                           {slideInsertMenuTarget?.slideId === slide.id && slideInsertMenuTarget.side === "after" && (
-                            <div className="mt-1 w-32 rounded border border-slate-700 bg-slate-900 p-1 shadow-lg">
+                            <div className="absolute right-0 top-full mt-1 w-32 rounded border border-slate-700 bg-slate-900 p-1 shadow-lg">
                               <button type="button" className="block w-full rounded px-2 py-1 text-left text-xs hover:bg-slate-800" onClick={(event) => { event.stopPropagation(); startInsertMediaAt({ slideId: slide.id, side: "after" }); }}>
                                 Bild/Video
+                              </button>
+                              <button type="button" className="block w-full rounded px-2 py-1 text-left text-xs hover:bg-slate-800" onClick={(event) => { event.stopPropagation(); openYouTubeDialog({ target: { slideId: slide.id, side: "after" } }); }}>
+                                YouTube
                               </button>
                               <button type="button" className="block w-full rounded px-2 py-1 text-left text-xs hover:bg-slate-800" onClick={(event) => { event.stopPropagation(); startInsertTextAt({ slideId: slide.id, side: "after" }); }}>
                                 Text
                               </button>
                               <button type="button" className="block w-full rounded px-2 py-1 text-left text-xs hover:bg-slate-800" onClick={(event) => { event.stopPropagation(); startInsertRedirectAt({ slideId: slide.id, side: "after" }); }}>
                                 Redirect
+                              </button>
+                              <button type="button" className="mt-1 block w-full rounded px-2 py-1 text-left text-xs text-slate-300 hover:bg-slate-800" onClick={(event) => { event.stopPropagation(); cancelSlideInsert(); }}>
+                                {t(locale, "cancel")}
                               </button>
                             </div>
                           )}
@@ -3354,6 +3558,26 @@ export default function HomePage() {
                       </div>
                     )}
                     <div className="absolute right-1.5 top-1.5 z-20 flex items-center gap-1">
+                      {slide.youtubeId && (
+                        <button type="button" className="grid h-6 w-6 place-items-center rounded-full border border-slate-500 bg-black/80 text-white hover:border-cyan-400"
+                          aria-label={t(locale, "editYouTube")} title={t(locale, "editYouTube")}
+                          onClick={(event) => { event.stopPropagation(); openYouTubeDialog({ slide }); }}>
+                          <svg viewBox="0 0 24 24" className="h-3.5 w-3.5 fill-none stroke-current stroke-2" aria-hidden="true">
+                            <path strokeLinecap="round" d="m10 13 4-4m-5 7-1 1a3.5 3.5 0 0 1-5-5l4-4a3.5 3.5 0 0 1 5 0m3 0 1-1a3.5 3.5 0 0 1 5 5l-4 4a3.5 3.5 0 0 1-5 0" />
+                          </svg>
+                        </button>
+                      )}
+                      {slide.type === "VIDEO" && (
+                        <button type="button" className="grid h-6 w-6 place-items-center rounded-full border border-slate-500 bg-black/80 text-white hover:border-cyan-400"
+                          aria-label={t(locale, "videoPoster")} title={t(locale, "videoPoster")}
+                          onClick={(event) => { event.stopPropagation(); setPosterSlide(slide); }}>
+                          <svg viewBox="0 0 24 24" className="h-3.5 w-3.5 fill-none stroke-current stroke-2" aria-hidden="true">
+                            <rect x="3" y="4" width="18" height="16" rx="2" />
+                            <path d="m3 17 6-6 4 4 3-3 5 5" />
+                            <circle cx="15" cy="8" r="1" />
+                          </svg>
+                        </button>
+                      )}
                       {slide.type === "IMAGE" && slide.asset?.originalUrl && (
                         <button
                           type="button"
@@ -3402,7 +3626,7 @@ export default function HomePage() {
                       </button>
                     </div>
 
-                    <div className="aspect-video w-full bg-black">
+                    <div className="aspect-video w-full overflow-hidden rounded-t-xl bg-black">
                       {slide.type === "TEXT" ? (
                         <div className="flex h-full items-center justify-center p-3 text-center text-xs text-slate-200">
                           <span className="max-h-full overflow-hidden break-words">
@@ -3415,7 +3639,7 @@ export default function HomePage() {
                             {slide.redirectUrl?.trim() || t(locale, "redirectNoUrl")}
                           </span>
                         </div>
-                      ) : (
+                      ) : thumb ? (
                         <img
                           src={thumb}
                           alt={label}
@@ -3425,6 +3649,8 @@ export default function HomePage() {
                             markThumbLetterbox(slide.id, event.currentTarget);
                           }}
                         />
+                      ) : (
+                        <div className="grid h-full place-items-center text-sm text-slate-400">{slide.youtubeId ? "YouTube" : "Video"}</div>
                       )}
                     </div>
 
@@ -3438,13 +3664,15 @@ export default function HomePage() {
                             onKeyDown={(event) => {
                               if (event.key === "Enter") {
                                 event.preventDefault();
-                                void saveInlineTitleEdit(slide.id);
+                                event.currentTarget.blur();
                               }
                               if (event.key === "Escape") {
                                 event.preventDefault();
                                 cancelInlineTitleEdit();
                               }
                             }}
+                            aria-label={t(locale, "subtitleCustom")}
+                            onClick={(event) => event.stopPropagation()}
                             onBlur={() => void saveInlineTitleEdit(slide.id)}
                             className="h-8 border-slate-700 bg-slate-900 text-xs"
                           />
@@ -3460,6 +3688,24 @@ export default function HomePage() {
                           >
                             {label}
                           </button>
+                        )}
+                        {!isEditingTitle && (slide.type === "IMAGE" || slide.type === "VIDEO") && (
+                          <select
+                            value={subtitleMode}
+                            aria-label={t(locale, "subtitleSource")}
+                            title={subtitleMode === "EXIF" && !subtitle ? t(locale, "subtitleNoMetadata") : undefined}
+                            onClick={(event) => event.stopPropagation()}
+                            onChange={(event) => void changeSubtitleMode(slide, event.target.value as SubtitleMode)}
+                            className="w-full rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-xs text-slate-200"
+                          >
+                            <option value="CUSTOM">{t(locale, "subtitleCustom")}</option>
+                            <option value="NONE">{t(locale, "subtitleNone")}</option>
+                            <option value="FILENAME" disabled={Boolean(slide.youtubeId)}>{t(locale, "subtitleFilename")}</option>
+                            <option value="EXIF" disabled={Boolean(slide.youtubeId)}>{t(locale, "subtitleExif")}</option>
+                          </select>
+                        )}
+                        {subtitleMode === "EXIF" && !subtitle && (
+                          <p className="text-xs text-slate-400">{t(locale, "subtitleNoMetadata")}</p>
                         )}
                       </div>
                     )}
@@ -3867,12 +4113,26 @@ export default function HomePage() {
             {settingsTab === "player" && (
             <>
             <div className="grid gap-2 rounded border border-slate-800 p-3 md:grid-cols-[160px,180px,1fr]">
-              <Input type="number" min={1000} step={100} value={playbackMs} onChange={(event) => setPlaybackMs(Number(event.target.value) || 5000)} placeholder="ms" className="border-slate-700 bg-slate-950" />
-              <select className="rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-sm" value={blendMode} onChange={(event) => setBlendMode(event.target.value === "SOFT" ? "SOFT" : "HARD")}>
-                <option value="HARD">{t(locale, "hardCut")}</option>
-                <option value="SOFT">{t(locale, "softCrossfade")}</option>
-              </select>
-              <div className="self-center text-xs text-slate-300">{t(locale, "playbackDefaultHint")}</div>
+              <label className="grid gap-1 self-start text-xs text-slate-400">
+                <span>{t(locale, "playbackDuration")}</span>
+                <Input
+                  type="number"
+                  min={1000}
+                  step={100}
+                  value={playbackMs}
+                  onChange={(event) => setPlaybackMs(Number(event.target.value) || 5000)}
+                  aria-describedby="playback-duration-help"
+                  className="border-slate-700 bg-slate-950"
+                />
+              </label>
+              <label className="grid gap-1 self-start text-xs text-slate-400">
+                <span>{t(locale, "slideTransition")}</span>
+                <select className="rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100" value={blendMode} onChange={(event) => setBlendMode(event.target.value === "SOFT" ? "SOFT" : "HARD")}>
+                  <option value="HARD">{t(locale, "hardCut")}</option>
+                  <option value="SOFT">{t(locale, "softCrossfade")}</option>
+                </select>
+              </label>
+              <p id="playback-duration-help" className="self-center text-xs text-slate-300">{t(locale, "playbackDurationHint")}</p>
               <label className="grid gap-1 text-xs text-slate-400 md:col-span-3">
                 <span>{t(locale, "subtitlePreset")}</span>
                 <select
@@ -4435,21 +4695,14 @@ export default function HomePage() {
                   : "publishPublicFiles")}
               </p>
               <p className="text-xs text-slate-300">{t(locale, "offlinePrivacyHelp")}</p>
-              {activeShow && resolveOnlineShowUrl(activeShow) && (
+              {onlineUrl && (
                 <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
-                  <a
-                    href={resolveOnlineShowUrl(activeShow)}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="min-w-0 break-all hover:underline"
-                  >
-                    {resolveOnlineShowUrl(activeShow)}
+                  <a href={onlineUrl} target="_blank" rel="noreferrer" className="min-w-0 break-all hover:underline">
+                    {onlineUrl}
                   </a>
-                  {Boolean(publishedFolderByShowId[activeShow.id]) && (
-                    <Button size="sm" variant="outline" onClick={() => void copyText(resolveOnlineShowUrl(activeShow))}>
-                      {t(locale, "copy")}
-                    </Button>
-                  )}
+                  <Button size="sm" variant="outline" onClick={() => void copyText(onlineUrl)}>
+                    {t(locale, "copy")}
+                  </Button>
                 </div>
               )}
               {(webPublishBusy || webPublishProgress) && (
@@ -4520,6 +4773,8 @@ export default function HomePage() {
               <div className="flex flex-wrap items-center gap-2">
                 <Button
                   size="sm"
+                  className={needsUpload ? "publish-upload-pending" : undefined}
+                  aria-describedby={needsUpload ? "online-publish-status" : undefined}
                   onClick={() => void publishCurrentShow()}
                   disabled={webPublishBusy || webExportBusy || settingsSaving ||
                     currentPublishRestriction() === "verifiedOriginals" ||
@@ -4782,6 +5037,26 @@ export default function HomePage() {
               </div>
             </form>
           </div>
+        </div>
+      )}
+
+      {slideCreatorMode === "YOUTUBE" && (
+        <div className="fixed inset-0 z-[80] grid place-items-center bg-black/70 p-4">
+          <form onSubmit={saveYouTubeSlide} role="dialog" aria-modal="true" aria-labelledby="add-youtube-title"
+            className="w-full max-w-xl space-y-3 rounded-2xl border border-slate-700 bg-slate-900 p-4"
+            onKeyDown={(event) => { if (event.key === "Escape" && !youtubeBusy) closeYouTubeDialog(); }}
+          >
+            <h2 id="add-youtube-title" className="font-semibold">{t(locale, editingYouTubeSlideId ? "editYouTube" : "addYouTube")}</h2>
+            <Input type="url" required autoFocus value={youtubeUrl} onChange={(event) => setYoutubeUrl(event.target.value)}
+              aria-label={t(locale, "youtubeUrl")} aria-describedby="youtube-caption-hint" placeholder="https://youtu.be/…" className="border-slate-700 bg-slate-950" />
+            <p id="youtube-caption-hint" className="text-xs text-slate-400">{t(locale, "youtubeCaptionHint")}</p>
+            <p className="text-xs text-slate-400">{t(locale, "youtubeExportHint")}</p>
+            {youtubeError && <p role="alert" className="text-sm text-red-300">{youtubeError}</p>}
+            <div className="flex flex-wrap gap-2">
+              <Button type="submit" disabled={youtubeBusy}>{t(locale, editingYouTubeSlideId ? "saveChanges" : "addYouTube")}</Button>
+              <Button type="button" variant="outline" disabled={youtubeBusy} onClick={closeYouTubeDialog}>{t(locale, "close")}</Button>
+            </div>
+          </form>
         </div>
       )}
 

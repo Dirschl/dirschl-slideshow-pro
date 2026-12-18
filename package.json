@@ -30,7 +30,7 @@
     "prisma:push:web": "DATABASE_URL=$DATABASE_URL_WEB prisma db push --schema prisma/schema.postgres.prisma"
   },
   "dependencies": {
-    "@ai-sdk/anthropic": "^1.2.10",
+    "@ai-sdk/anthropic": "^4.0.121",
     "@ai-sdk/openai": "^1.3.23",
     "@ffmpeg-installer/ffmpeg": "^1.1.0",
     "@ffprobe-installer/ffprobe": "^2.1.2",

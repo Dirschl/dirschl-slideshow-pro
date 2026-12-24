@@ -642,8 +642,17 @@ window.SlideshowYouTube = SlideshowYouTube;
     restartVideoControlsTimer();
   }
 
+  function restoreVideoSound() {
+    const video = activeVideo();
+    // An autoplay rejection mutes the element without changing the viewer's preference.
+    if (!video || paused || scrubbing || galleryOpen || videoMuted || !video.muted || video.volume === 0) return false;
+    video.muted = false;
+    playVideo(video);
+    return true;
+  }
+
   function activateStage() {
-    if (activeVideo() && videoControls?.classList.contains("sp-hidden")) {
+    if (restoreVideoSound() || (activeVideo() && videoControls?.classList.contains("sp-hidden"))) {
       revealVideoControls();
       return;
     }
@@ -657,6 +666,12 @@ window.SlideshowYouTube = SlideshowYouTube;
       video.muted = true;
       video.play().catch(() => {});
     });
+  }
+
+  function releaseVideo(video) {
+    video.pause();
+    video.removeAttribute("src");
+    video.load();
   }
 
   videoPosition?.addEventListener("pointerdown", (event) => {
@@ -689,6 +704,7 @@ window.SlideshowYouTube = SlideshowYouTube;
     if (!videoMuted && videoVolume === 0) videoVolume = 0.5;
     video.volume = videoVolume;
     video.muted = videoMuted;
+    if (!videoMuted && !paused && !scrubbing) playVideo(video);
   });
   videoGallery?.addEventListener("click", () => openGallery(true));
 
@@ -859,27 +875,28 @@ window.SlideshowYouTube = SlideshowYouTube;
       } else if (slide.type === "VIDEO" && /^[\w-]{11}$/.test(slide.youtubeId || "")) {
         resolve(makeYouTubeSlide(slide));
       } else if (slide.type === "VIDEO") {
+        if (quality === "thumb") {
+          const wrap = document.createElement("div");
+          wrap.className = "sp-media sp-slide-wrap";
+          if (slide.thumb) {
+            const poster = document.createElement("img");
+            poster.src = slide.thumb;
+            poster.alt = slide.alt || label(slide);
+            poster.className = "sp-image";
+            poster.style.objectFit = fit;
+            wrap.appendChild(poster);
+          }
+          resolve(wrap);
+          return;
+        }
         const node = document.createElement("video");
-        node.src = slide.src;
         if (slide.thumb) node.poster = slide.thumb;
         node.className = "sp-media sp-video";
         node.style.objectFit = fit;
         node.playsInline = true;
-        node.muted = true;
-        node.preload = "auto";
-        if (slide.thumb) {
-          resolve(node);
-          return;
-        }
-        let finished = false;
-        const finish = () => {
-          if (finished) return;
-          finished = true;
-          resolve(node);
-        };
-        node.onloadeddata = finish;
-        node.onerror = finish;
-        node.load();
+        node.preload = "metadata";
+        // A prepared video stays idle until its slide is on stage.
+        resolve(node);
       } else if (slide.type === "TEXT") {
         const node = document.createElement("div");
         node.className =
@@ -951,6 +968,7 @@ window.SlideshowYouTube = SlideshowYouTube;
   function preferredQuality(slideIndex) {
     const preparedIndex = normalizedIndex(slideIndex);
     const slide = data.slides[preparedIndex];
+    if (slide?.type === "VIDEO" && !slide.youtubeId && useThumbPreview) return "thumb";
     if (!slide || slide.type !== "IMAGE") return "full";
     if (!useThumbPreview) return "full";
     if (fullReady.has(preparedIndex)) return "full";
@@ -962,9 +980,9 @@ window.SlideshowYouTube = SlideshowYouTube;
     if (data.slides.length < 2) return;
     const nextWanted = normalizedIndex(index + 1);
     const prevWanted = normalizedIndex(index - 1);
-    prepareSlideAt(nextWanted, "full");
+    prepareSlideAt(nextWanted, data.slides[nextWanted].type === "VIDEO" ? "thumb" : "full");
     prepareSlideAt(prevWanted, "thumb");
-    prepareSlideAt(index, "full");
+    if (data.slides[index].type === "IMAGE") prepareSlideAt(index, "full");
     const keep = new Set([
       cacheKey(index, "full"),
       cacheKey(index, "thumb"),
@@ -1070,7 +1088,7 @@ window.SlideshowYouTube = SlideshowYouTube;
     if (version !== renderVersion || slideIndex !== index) return;
     const previous = activeNode;
     if (previous !== node) {
-      if (previous?.tagName === "VIDEO") previous.pause();
+      if (previous?.tagName === "VIDEO") releaseVideo(previous);
       hideVideoControls();
       stopYouTube(previous);
       if (previous?.dataset.youtubeBlocked) delete previous.dataset.youtubeBlocked;
@@ -1088,7 +1106,6 @@ window.SlideshowYouTube = SlideshowYouTube;
       !blockSoft;
     if (node.tagName === "VIDEO") {
       if (previous !== node) {
-        node.currentTime = 0;
         node.muted = videoMuted;
         node.volume = videoVolume;
       }
@@ -1138,6 +1155,7 @@ window.SlideshowYouTube = SlideshowYouTube;
       playing: !paused && !scrubbing && (node.tagName !== "VIDEO" || !node.paused)
     }));
     if (node.tagName === "VIDEO") {
+      if (previous !== node) node.src = slide.src;
       if (!paused) playVideo(node);
       updateVideoControls();
     }
@@ -1531,6 +1549,8 @@ window.SlideshowYouTube = SlideshowYouTube;
         setCssFullscreen(false);
         return;
       }
+      // Restore sound during the gesture, before requesting fullscreen consumes it.
+      restoreVideoSound();
       // Prefer real browser Fullscreen API. Tell parent first so WP admin-bar /
       // Divi chrome is hidden even while native FS is starting (logged-in admins).
       const target = document.documentElement;

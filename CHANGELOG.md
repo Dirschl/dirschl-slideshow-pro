@@ -1,5 +1,11 @@
 # Änderungen
 
+## 0.1.64
+
+- Startet ein Video wegen der Autoplay-Regeln stumm, aktiviert der erste Klick ins Bild oder der Wechsel ins Vollbild den Ton. Die gewählte Stummschaltung bleibt erhalten.
+- Beim Veröffentlichen erhält die Player-Datei eine Kennung aus ihrem Inhalt. Browser laden dadurch die aktuelle Fassung.
+- Der Videoexport berücksichtigt die Dauer der Videofolien und ihre Tonspuren.
+
 ## 0.1.63
 
 - Die Desktop-App sucht auf GitHub nach Updates und kann sie nach abgeschlossenen Vorgängen installieren.

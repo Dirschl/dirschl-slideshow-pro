@@ -5,8 +5,9 @@ import { copyFile, mkdir, mkdtemp, rm, writeFile } from "fs/promises";
 import { randomUUID } from "crypto";
 import { basename, join } from "path";
 import { tmpdir } from "os";
+import { promisify } from "util";
 import { desktopDownloadsDir, uniqueDownloadPath } from "@/lib/export-destination";
-import { resolveFfmpegPath } from "@/lib/ffmpeg-tools";
+import { resolveFfmpegPath, resolveFfprobePath } from "@/lib/ffmpeg-tools";
 import { renderCustomHtmlSlideToImage } from "@/lib/html-slide-render";
 import { resolveSubtitleRenderStyle, subtitleStyleToFfmpeg } from "@/lib/subtitle-style";
 import { getRuntimeStorageRoot, publicUrlToStoredPath } from "@/lib/runtime-storage";
@@ -54,9 +55,21 @@ type ExportShow = {
   tracks: ExportTrack[];
 };
 
+type RenderedClip = {
+  path: string;
+  duration: number;
+  subtitle: string;
+  subtitleDuration: number;
+  isVideo: boolean;
+  audioSource?: string;
+};
+
+const probe = promisify(execFile);
+const videoFilter = "fps=30,scale=3840:2160:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=3840:2160:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p";
+
 function runExec(file: string, args: string[], cwd?: string) {
   return new Promise<{ ok: boolean; stderr: string }>((resolve) => {
-    execFile(file, args, { cwd }, (error, _stdout, stderr) => {
+    execFile(file, ["-nostdin", "-loglevel", "error", ...args], { cwd, windowsHide: true }, (error, _stdout, stderr) => {
       if (error) {
         resolve({ ok: false, stderr: String(stderr || error.message || "") });
         return;
@@ -92,10 +105,27 @@ function bestImagePath(slide: ExportSlide) {
   return local;
 }
 
-function bestVideoPath(slide: ExportSlide) {
-  if (!slide.asset) return null;
-  const preferred = slide.asset.local4kUrl || slide.asset.webFhdUrl || slide.asset.originalUrl;
-  return publicUrlToLocalPath(preferred);
+async function localVideoSource(slide: ExportSlide) {
+  const ffprobe = await resolveFfprobePath();
+  const asset = slide.asset;
+  for (const url of new Set([asset?.local4kUrl, asset?.originalUrl, asset?.webFhdUrl])) {
+    const path = url ? publicUrlToLocalPath(url) : null;
+    if (!path || !existsSync(path)) continue;
+    const { stdout } = await probe(ffprobe, [
+      "-v", "error", "-protocol_whitelist", "file",
+      "-show_entries", "format=format_name:stream=codec_type:stream_disposition=attached_pic", "-of", "json", path
+    ]).catch(() => ({ stdout: "{}" }));
+    const result = JSON.parse(stdout) as {
+      format?: { format_name?: string };
+      streams?: Array<{ codec_type?: string; disposition?: { attached_pic?: number } }>;
+    };
+    if (/^image2(?:pipe)?$|_pipe$/.test(result.format?.format_name || "")) continue;
+    const streams = result.streams || [];
+    if (streams.some((stream) => stream.codec_type === "video" && !stream.disposition?.attached_pic)) {
+      return { path, hasAudio: streams.some((stream) => stream.codec_type === "audio") };
+    }
+  }
+  throw new Error(`Lokale Videodatei fehlt oder ist nicht lesbar: ${resolveSlideSubtitle(slide) || asset?.originalFilename || slide.id}`);
 }
 
 function escapeDrawText(value: string) {
@@ -114,7 +144,8 @@ function withSubtitleFilter(
   subtitle: string,
   enabled: boolean,
   styleInput: ReturnType<typeof resolveSubtitleRenderStyle>,
-  fontOption: string
+  fontOption: string,
+  displaySeconds?: number
 ) {
   if (!enabled || !subtitle || !styleInput || styleInput.hidden) return base;
   const safeSubtitle = escapeDrawText(subtitle);
@@ -131,10 +162,11 @@ function withSubtitleFilter(
     Math.round(ffStyle.fontSize * 1.6 + ffStyle.paddingY * 2)
   );
   const boxYExpr = ffStyle.top === undefined ? `ih-${ffStyle.bottom + boxHeight}` : String(ffStyle.top);
+  const enable = displaySeconds === undefined ? "" : `:enable='lt(t,${displaySeconds})'`;
   const drawBox = ffStyle.boxColor
-    ? `,drawbox=x=iw*${inset}:y=${boxYExpr}:w=iw*${ffStyle.widthFraction}:h=${boxHeight}:color=${ffStyle.boxColor}:t=fill`
+    ? `,drawbox=x=iw*${inset}:y=${boxYExpr}:w=iw*${ffStyle.widthFraction}:h=${boxHeight}:color=${ffStyle.boxColor}:t=fill${enable}`
     : "";
-  return `${base}${drawBox},drawtext=${fontOption}text='${safeSubtitle}':fontcolor=${ffStyle.fontColor}:fontsize=${ffStyle.fontSize}:x=${xExpr}:y=${yExpr}`;
+  return `${base}${drawBox},drawtext=${fontOption}text='${safeSubtitle}':fontcolor=${ffStyle.fontColor}:fontsize=${ffStyle.fontSize}:x=${xExpr}:y=${yExpr}${enable}`;
 }
 
 function formatSrtTime(seconds: number) {
@@ -144,6 +176,80 @@ function formatSrtTime(seconds: number) {
   const secs = Math.floor((totalMs % 60_000) / 1000);
   const ms = totalMs % 1000;
   return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:${String(secs).padStart(2, "0")},${String(ms).padStart(3, "0")}`;
+}
+
+async function muxSoundtrack(
+  ffmpeg: string,
+  videoPath: string,
+  outputPath: string,
+  tempDir: string,
+  clips: RenderedClip[],
+  overlaps: number[],
+  musicPaths: string[]
+) {
+  const sections: Array<{ duration: number; isVideo: boolean; audioSource?: string }> = [];
+  for (const [index, clip] of clips.entries()) {
+    const duration = clip.duration - overlaps[index];
+    const previous = sections.at(-1);
+    if (!clip.isVideo && previous && !previous.isVideo) {
+      previous.duration += duration;
+    } else {
+      sections.push({ duration, isVideo: clip.isVideo, audioSource: clip.audioSource });
+    }
+  }
+
+  const stillSections = sections.filter((section) => !section.isVideo);
+  const inputs = ["-i", videoPath];
+  const filters: string[] = [];
+  const format = "aformat=sample_rates=48000:channel_layouts=stereo";
+  const hasMusic = stillSections.length > 0 && musicPaths.length > 0;
+  if (hasMusic) {
+    const audioPath = join(tempDir, "audio.m4a");
+    const duration = stillSections.reduce((sum, section) => sum + section.duration, 0);
+    const trackInputs = musicPaths.flatMap((path) => ["-protocol_whitelist", "file", "-i", path]);
+    const tracks = musicPaths.map((_, index) => `[${index}:a:0]${format},asetpts=PTS-STARTPTS[track${index}]`);
+    const labels = musicPaths.map((_, index) => `[track${index}]`).join("");
+    const playlist = [...tracks, `${labels}concat=n=${musicPaths.length}:v=0:a=1[playlist]`].join(";");
+    const step = await runExec(ffmpeg, [
+      "-y", ...trackInputs, "-filter_complex", playlist, "-map", "[playlist]",
+      "-t", String(duration), "-c:a", "aac", "-b:a", "256k", audioPath
+    ]);
+    if (!step.ok) throw new Error(`Audioexport fehlgeschlagen: ${step.stderr || "ffmpeg error"}`);
+    inputs.push("-stream_loop", "-1", "-i", audioPath);
+    if (stillSections.length > 1) {
+      const labels = stillSections.map((_, index) => `[music${index}]`).join("");
+      filters.push(`[1:a:0]asplit=${stillSections.length}${labels}`);
+    }
+  }
+
+  const hasSound = hasMusic || sections.some((section) => section.audioSource);
+  if (hasSound) {
+    let inputIndex = hasMusic ? 2 : 1;
+    let musicIndex = 0;
+    let musicTime = 0;
+    for (const [index, section] of sections.entries()) {
+      let source = "anullsrc=r=48000:cl=stereo";
+      if (section.audioSource) {
+        inputs.push("-protocol_whitelist", "file", "-i", section.audioSource);
+        source = `[${inputIndex++}:a:0]` + format;
+      } else if (hasMusic && !section.isVideo) {
+        const label = stillSections.length > 1 ? `[music${musicIndex++}]` : "[1:a:0]";
+        source = `${label}atrim=start=${musicTime},asetpts=PTS-STARTPTS,${format}`;
+        musicTime += section.duration;
+      }
+      filters.push(`${source},apad,atrim=duration=${section.duration},asetpts=PTS-STARTPTS[a${index}]`);
+    }
+    const audioSegments = sections.map((_, index) => `[a${index}]`).join("");
+    filters.push(`${audioSegments}concat=n=${sections.length}:v=0:a=1[aout]`);
+  }
+
+  const result = await runExec(ffmpeg, [
+    "-y", ...inputs,
+    "-map", "0:v:0", "-c:v", "copy",
+    ...(hasSound ? ["-filter_complex", filters.join(";"), "-map", "[aout]", "-c:a", "aac", "-b:a", "256k"] : []),
+    "-movflags", "+faststart", outputPath
+  ]);
+  if (!result.ok) throw new Error(`Export speichern fehlgeschlagen: ${result.stderr || "ffmpeg error"}`);
 }
 
 export async function exportShowTo4kVideo(show: ExportShow) {
@@ -170,9 +276,7 @@ export async function exportShowTo4kVideo(show: ExportShow) {
   const fontOption = font ? "fontfile=video-font:" : "";
   if (font) await copyFile(font, join(tempDir, "video-font"));
 
-  const clips: string[] = [];
-  const clipDurations: number[] = [];
-  const clipSubtitles: string[] = [];
+  const clips: RenderedClip[] = [];
 
   let clipIndex = 0;
   for (const slide of show.slides) {
@@ -187,17 +291,20 @@ export async function exportShowTo4kVideo(show: ExportShow) {
     const subtitle = resolveSlideSubtitle(slide);
     const clipPath = join(tempDir, `clip-${String(clipIndex).padStart(4, "0")}.mp4`);
     clipIndex += 1;
+    const clip: RenderedClip = {
+      path: clipPath, duration: durationSeconds, subtitle,
+      subtitleDuration: durationSeconds, isVideo: slide.type === "VIDEO" && !slide.youtubeId
+    };
 
     const posterPath = slide.youtubeId && slide.posterUrl ? publicUrlToStoredPath(slide.posterUrl) : null;
     const youtubePoster = posterPath && existsSync(posterPath) ? posterPath : null;
     if (slide.type === "IMAGE" || youtubePoster) {
       const imagePath = youtubePoster || bestImagePath(slide);
       if (!imagePath) continue;
-      const sizing = youtubePoster
-        ? "scale=3840:2160:force_original_aspect_ratio=increase,crop=3840:2160"
-        : "scale=3840:2160:force_original_aspect_ratio=decrease,pad=3840:2160:(ow-iw)/2:(oh-ih)/2";
       const filter = withSubtitleFilter(
-        `fps=30,${sizing},format=yuv420p`,
+        youtubePoster
+          ? "fps=30,scale=3840:2160:force_original_aspect_ratio=increase,crop=3840:2160,setsar=1,format=yuv420p"
+          : videoFilter,
         subtitle,
         burnInSubtitles,
         subtitleStyle,
@@ -242,7 +349,7 @@ export async function exportShowTo4kVideo(show: ExportShow) {
           height: 2160
         });
         textFilter = withSubtitleFilter(
-          "fps=30,scale=3840:2160:force_original_aspect_ratio=decrease,pad=3840:2160:(ow-iw)/2:(oh-ih)/2,format=yuv420p",
+          videoFilter,
           subtitle,
           burnInSubtitles,
           subtitleStyle,
@@ -275,9 +382,7 @@ export async function exportShowTo4kVideo(show: ExportShow) {
         if (!step.ok) {
           throw new Error(`Custom-Text Rendering fehlgeschlagen: ${step.stderr || "ffmpeg error"}`);
         }
-        clips.push(clipPath);
-        clipDurations.push(durationSeconds);
-        clipSubtitles.push(subtitle);
+        clips.push(clip);
         continue;
       }
 
@@ -316,21 +421,20 @@ export async function exportShowTo4kVideo(show: ExportShow) {
         throw new Error(`Text-Rendering fehlgeschlagen: ${step.stderr || "ffmpeg error"}`);
       }
     } else if (slide.type === "VIDEO") {
-      const videoSource = bestVideoPath(slide);
-      if (!videoSource) continue;
+      const source = await localVideoSource(slide);
       const filter = withSubtitleFilter(
-        "fps=30,scale=3840:2160:force_original_aspect_ratio=decrease,pad=3840:2160:(ow-iw)/2:(oh-ih)/2,format=yuv420p",
+        `setpts=PTS-STARTPTS,${videoFilter}`,
         subtitle,
         burnInSubtitles,
         subtitleStyle,
-        fontOption
+        fontOption,
+        durationSeconds
       );
       const step = await runExec(ffmpeg, [
         "-y",
-        "-i",
-        videoSource,
-        "-t",
-        String(durationSeconds),
+        "-protocol_whitelist", "file",
+        "-i", source.path,
+        "-map", "0:V:0",
         "-vf",
         filter,
         "-r",
@@ -349,11 +453,18 @@ export async function exportShowTo4kVideo(show: ExportShow) {
       if (!step.ok) {
         throw new Error(`Video-Slide Rendering fehlgeschlagen: ${step.stderr || "ffmpeg error"}`);
       }
+      const { stdout } = await probe(await resolveFfprobePath(), [
+        "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=duration",
+        "-of", "csv=p=0", clipPath
+      ]);
+      clip.duration = Number(stdout.trim());
+      if (!Number.isFinite(clip.duration) || clip.duration <= 0) {
+        throw new Error(`Laufzeit der Videofolie konnte nicht ermittelt werden: ${subtitle || slide.id}`);
+      }
+      if (source.hasAudio) clip.audioSource = source.path;
     }
 
-    clips.push(clipPath);
-    clipDurations.push(durationSeconds);
-    clipSubtitles.push(subtitle);
+    clips.push(clip);
   }
 
   if (!clips.length) {
@@ -361,25 +472,30 @@ export async function exportShowTo4kVideo(show: ExportShow) {
   }
 
   const softTransitionSeconds = Math.max(0.1, (Math.max(100, Number(show.transitionMs) || 700)) / 1000);
-  const useSoftTransitions = show.blendMode === "SOFT" && clips.length > 1;
-  let totalSeconds = clipDurations.reduce((sum, value) => sum + value, 0);
+  const overlaps = clips.map((clip, index) => {
+    const next = clips[index + 1];
+    if (show.blendMode !== "SOFT" || !next || clip.isVideo || next.isVideo) return 0;
+    return Math.min(softTransitionSeconds, clip.duration / 2, next.duration / 2);
+  });
+  const totalSeconds = clips.reduce((sum, clip, index) => sum + clip.duration - overlaps[index], 0);
 
-  if (useSoftTransitions) {
-    const inputArgs = clips.flatMap((clip) => ["-i", clip]);
-    const filterParts: string[] = [];
-    let offset = Math.max(0, clipDurations[0] - softTransitionSeconds);
-    let previousLabel = "[0:v]";
+  if (overlaps.some((duration) => duration > 0)) {
+    const inputArgs = clips.flatMap((clip) => ["-i", clip.path]);
+    const filterParts = clips.map((_, i) => `[${i}:v]settb=1/30,setpts=PTS-STARTPTS[in${i}]`);
+    let timeline = clips[0].duration;
+    let previousLabel = "[in0]";
 
     for (let i = 1; i < clips.length; i += 1) {
       const outputLabel = i === clips.length - 1 ? "[vout]" : `[v${i}]`;
-      filterParts.push(`${previousLabel}[${i}:v]xfade=transition=fade:duration=${softTransitionSeconds}:offset=${offset}${outputLabel}`);
+      const overlap = overlaps[i - 1];
+      const inputs = `${previousLabel}[in${i}]`;
+      const transition = overlap
+        ? `xfade=transition=fade:duration=${overlap}:offset=${timeline - overlap}`
+        : "concat=n=2:v=1:a=0,fps=30,settb=1/30";
+      filterParts.push(`${inputs}${transition}${outputLabel}`);
       previousLabel = outputLabel;
-      if (i < clips.length - 1) {
-        offset += Math.max(0, clipDurations[i] - softTransitionSeconds);
-      }
+      timeline += clips[i].duration - overlap;
     }
-
-    totalSeconds = Math.max(1, totalSeconds - softTransitionSeconds * (clips.length - 1));
 
     const xfadeStep = await runExec(ffmpeg, [
       "-y",
@@ -406,7 +522,7 @@ export async function exportShowTo4kVideo(show: ExportShow) {
     }
   } else {
     const listPath = join(tempDir, "clips.txt");
-    const list = clips.map((clip) => `file '${clip.replace(/'/g, "'\\''")}'`).join("\n");
+    const list = clips.map(({ path }) => `file '${path.replace(/'/g, "'\\''")}'`).join("\n");
     await writeFile(listPath, list, "utf8");
 
     const concatStep = await runExec(ffmpeg, [
@@ -435,87 +551,24 @@ export async function exportShowTo4kVideo(show: ExportShow) {
     ? await uniqueDownloadPath(downloadsDir, subtitleName)
     : join(exportDir, subtitleName);
 
-  const audioPaths = show.tracks
+  const musicPaths = show.tracks
     .map((track) => publicUrlToLocalPath(track.asset.originalUrl))
     .filter((value): value is string => Boolean(value));
-
-  if (!audioPaths.length) {
-    const muxStep = await runExec(ffmpeg, [
-      "-y",
-      "-i",
-      videoPath,
-      "-c:v",
-      "copy",
-      "-an",
-      outputPath
-    ]);
-    if (!muxStep.ok) {
-      throw new Error(`Export speichern fehlgeschlagen: ${muxStep.stderr || "ffmpeg error"}`);
-    }
-  } else {
-    const audioListPath = join(tempDir, "audio.txt");
-    const audioList = audioPaths.map((path) => `file '${path.replace(/'/g, "'\\''")}'`).join("\n");
-    await writeFile(audioListPath, audioList, "utf8");
-
-    const audioPath = join(tempDir, "audio.m4a");
-    const audioStep = await runExec(ffmpeg, [
-      "-y",
-      "-stream_loop",
-      "-1",
-      "-f",
-      "concat",
-      "-safe",
-      "0",
-      "-i",
-      audioListPath,
-      "-t",
-      String(totalSeconds),
-      "-c:a",
-      "aac",
-      "-b:a",
-      "256k",
-      audioPath
-    ]);
-    if (!audioStep.ok) {
-      throw new Error(`Audioexport fehlgeschlagen: ${audioStep.stderr || "ffmpeg error"}`);
-    }
-
-    const muxStep = await runExec(ffmpeg, [
-      "-y",
-      "-i",
-      videoPath,
-      "-i",
-      audioPath,
-      "-c:v",
-      "copy",
-      "-c:a",
-      "aac",
-      "-shortest",
-      "-movflags",
-      "+faststart",
-      outputPath
-    ]);
-    if (!muxStep.ok) {
-      throw new Error(`Video/Audiomix fehlgeschlagen: ${muxStep.stderr || "ffmpeg error"}`);
-    }
-  }
+  await muxSoundtrack(ffmpeg, videoPath, outputPath, tempDir, clips, overlaps, musicPaths);
 
   let subtitleFileWritten = false;
   if (subtitlesEnabled) {
     const srtLines: string[] = [];
-    const transitionSeconds = Math.max(0.1, (Math.max(100, Number(show.transitionMs) || 700)) / 1000);
-    const overlap = useSoftTransitions ? transitionSeconds : 0;
     let cursor = 0;
     let cueIndex = 1;
 
-    for (let i = 0; i < clipDurations.length; i += 1) {
-      const subtitle = (clipSubtitles[i] || "").trim();
+    for (const [index, clip] of clips.entries()) {
+      const subtitle = clip.subtitle.trim();
       const start = cursor;
-      const next = cursor + clipDurations[i] - (i < clipDurations.length - 1 ? overlap : 0);
-      cursor = next;
+      cursor += clip.duration - overlaps[index];
       if (!subtitle) continue;
       srtLines.push(String(cueIndex));
-      srtLines.push(`${formatSrtTime(start)} --> ${formatSrtTime(Math.max(start + 0.2, next))}`);
+      srtLines.push(`${formatSrtTime(start)} --> ${formatSrtTime(Math.min(cursor, start + clip.subtitleDuration))}`);
       srtLines.push(subtitle);
       srtLines.push("");
       cueIndex += 1;

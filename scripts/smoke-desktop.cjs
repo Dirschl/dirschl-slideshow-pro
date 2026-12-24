@@ -108,6 +108,11 @@ async function run() {
       "-loglevel", "error", "-f", "lavfi", "-i", "color=navy:s=320x240",
       "-frames:v", "1", path.join(imageFolder, "test.jpg")
     ]);
+    execFileSync(ffmpeg, [
+      "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=320x240:r=30:duration=2.2",
+      "-f", "lavfi", "-i", "sine=frequency=440:duration=2.2",
+      "-c:v", "libx264", "-c:a", "aac", path.join(imageFolder, "moving.mp4")
+    ]);
 
     const created = await request("/api/slideshows", 201, "POST", { title: "Synthetic release fixture" });
     const { show } = await created.json();
@@ -118,17 +123,30 @@ async function run() {
       customSubtitle: "4K export test",
       asset: { originalFilename: "test.jpg", originalUrl: "/uploads/fixture/test.jpg" }
     });
+    const { slide: movie } = await (await request(settings + "/slides", 201, "POST", {
+      type: "VIDEO",
+      durationMs: 1000,
+      asset: { originalFilename: "moving.mp4", originalUrl: "/uploads/fixture/moving.mp4" }
+    })).json();
     const { export: videoExport } = await (await request(settings + "/export/video", 200, "POST")).json();
     const videoResponse = await request(videoExport.url, 200);
     assert.equal(videoResponse.headers.get("content-type"), "video/mp4");
     const testVideo = path.join(root, "exported-video.mp4");
     await fs.writeFile(testVideo, Buffer.from(await videoResponse.arrayBuffer()));
     const videoProbe = JSON.parse(execFileSync(ffprobe, [
-      "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name,width,height",
+      "-v", "error", "-show_entries", "stream=codec_name,width,height:format=duration",
       "-of", "json", testVideo
     ], { encoding: "utf8" }));
-    assert.deepEqual(videoProbe.streams, [{ codec_name: "h264", width: 3840, height: 2160 }]);
+    assert(videoProbe.streams.some(({ codec_name, width, height }) =>
+      codec_name === "h264" && width === 3840 && height === 2160));
+    assert(videoProbe.streams.some(({ codec_name }) => codec_name === "aac"), "Video audio should be exported");
+    assert(Math.abs(Number(videoProbe.format.duration) - 3.2) < 0.1, "Video duration should outlast its caption");
+    const videoFrame = (time) => execFileSync(ffmpeg, [
+      "-loglevel", "error", "-ss", time, "-i", testVideo, "-frames:v", "1", "-vf", "scale=64:36", "-f", "md5", "-"
+    ], { encoding: "utf8" });
+    assert.notEqual(videoFrame("1.3"), videoFrame("2.8"), "Video frames should keep moving after the caption duration");
     assert.match(await (await request(videoExport.subtitleUrl, 200)).text(), /4K export test/);
+    await request("/api/slides/" + movie.id, 200, "DELETE");
 
     const wordpressOnly = { siteUrl: "https://example.test", apiKey: "fixture" };
 

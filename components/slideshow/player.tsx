@@ -136,6 +136,7 @@ export function SlideshowPlayer({
   const [bulkDownloadStatus, setBulkDownloadStatus] = useState<string | null>(null);
   const [bulkDownloadBusy, setBulkDownloadBusy] = useState(false);
   const [videoControlsOpen, setVideoControlsOpen] = useState(false);
+  const autoplayMutedVideo = useRef<HTMLVideoElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const actionsRef = useRef<HTMLDivElement | null>(null);
   const videoControlsRef = useRef<HTMLDivElement | null>(null);
@@ -431,7 +432,10 @@ export function SlideshowPlayer({
         const video = videoRef.current;
         if (video) {
           video.volume = Math.min(1, Math.max(0, video.volume + (increase ? 0.1 : -0.1)));
-          if (increase) video.muted = false;
+          if (increase) {
+            autoplayMutedVideo.current = null;
+            video.muted = false;
+          }
           revealVideoControls();
         } else if (activeSlide?.type !== "VIDEO") {
           if (increase) nextTrack();
@@ -440,6 +444,7 @@ export function SlideshowPlayer({
       }
       if (event.key.toLowerCase() === "m") {
         if (videoRef.current) {
+          autoplayMutedVideo.current = null;
           videoRef.current.muted = !videoRef.current.muted;
           revealVideoControls();
         } else if (context === "editor" || show.audioEnabled === true) {
@@ -504,6 +509,7 @@ export function SlideshowPlayer({
     const video = videoRef.current;
     void video.play().catch((error: DOMException) => {
       if (error.name !== "NotAllowedError" || video !== videoRef.current || video.muted) return;
+      autoplayMutedVideo.current = video;
       video.muted = true;
       void video.play().catch(() => {});
     });
@@ -637,6 +643,20 @@ export function SlideshowPlayer({
     [notifyParentFullscreen]
   );
 
+  const restoreVideoSound = useCallback(() => {
+    const video = videoRef.current;
+    if (!video || interactionPaused || video !== autoplayMutedVideo.current || !video.muted || video.volume === 0) return false;
+    autoplayMutedVideo.current = null;
+    video.muted = false;
+    void video.play().catch(() => {
+      if (video !== videoRef.current || video.muted) return;
+      autoplayMutedVideo.current = video;
+      video.muted = true;
+      void video.play().catch(() => {});
+    });
+    return true;
+  }, [interactionPaused]);
+
   const toggleFullscreen = useCallback(async () => {
     if (typeof document === "undefined") return;
     const host = containerRef.current;
@@ -654,6 +674,7 @@ export function SlideshowPlayer({
         return;
       }
 
+      restoreVideoSound();
       if (!document.fullscreenElement && typeof host.requestFullscreen === "function") {
         try {
           await host.requestFullscreen();
@@ -668,7 +689,7 @@ export function SlideshowPlayer({
     } catch {
       setCssFullscreen(true);
     }
-  }, [isCssFullscreen, setCssFullscreen]);
+  }, [isCssFullscreen, restoreVideoSound, setCssFullscreen]);
 
   useEffect(() => {
     if (!isCssFullscreen) return;
@@ -682,13 +703,13 @@ export function SlideshowPlayer({
   const onViewportClick = useCallback(() => {
     if (Date.now() < suppressViewportClickUntilRef.current) return;
     if (activeSlide?.type !== "IMAGE" && activeSlide?.type !== "VIDEO") return;
-    if (showVideoControls && activeSlide.type === "VIDEO" && videoRef.current && !videoControlsOpen) {
+    if (restoreVideoSound() || (showVideoControls && activeSlide.type === "VIDEO" && videoRef.current && !videoControlsOpen)) {
       revealVideoControls();
       return;
     }
     hideVideoControls();
     setShowThumbnailPanel(true);
-  }, [activeSlide?.type, hideVideoControls, revealVideoControls, showVideoControls, videoControlsOpen]);
+  }, [activeSlide?.type, hideVideoControls, restoreVideoSound, revealVideoControls, showVideoControls, videoControlsOpen]);
 
   const onTouchStart = useCallback((event: ReactTouchEvent<HTMLDivElement>) => {
     if (showThumbnailPanel) return;
@@ -881,6 +902,7 @@ export function SlideshowPlayer({
           <WebVideoControls
             controlsRef={videoControlsRef}
             video={videoRef.current}
+            onMuteChange={() => { autoplayMutedVideo.current = null; }}
             onToggle={() => setPaused((current) => !current)}
             onInteract={revealVideoControls}
             onPositionPointerDown={holdVideoPosition}
@@ -1279,10 +1301,11 @@ function WebYouTubeSlide({
 }
 
 function WebVideoControls({
-  controlsRef, video, onToggle, onInteract, onPositionPointerDown, onPositionCaptureLost, onGallery
+  controlsRef, video, onMuteChange, onToggle, onInteract, onPositionPointerDown, onPositionCaptureLost, onGallery
 }: {
   controlsRef: Ref<HTMLDivElement>;
   video: HTMLVideoElement;
+  onMuteChange: () => void;
   onToggle: () => void;
   onInteract: () => void;
   onPositionPointerDown: (event: ReactPointerEvent<HTMLInputElement>) => void;
@@ -1320,6 +1343,7 @@ function WebVideoControls({
       <button type="button" className="min-h-9 min-w-9 rounded bg-white/15"
         aria-label={state.silent ? "Videoton einschalten" : "Videoton ausschalten"}
         onClick={() => {
+          onMuteChange();
           if (state.silent && video.volume === 0) video.volume = 0.5;
           video.muted = !state.silent;
         }}>{state.silent ? "🔇" : "🔊"}</button>

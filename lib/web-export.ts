@@ -252,7 +252,13 @@ async function exportImageOrCache(
   await writeCacheFile(sourceHash, cacheName, targetPath);
 }
 
-export function staticPlayerHtml(show: WebExportShow, config: Record<string, unknown>, offlinePlayer?: string, scriptNonce?: string) {
+export function staticPlayerHtml(
+  show: WebExportShow,
+  config: Record<string, unknown>,
+  offlinePlayer?: string,
+  scriptNonce?: string,
+  playerVersion = APP_VERSION
+) {
   const json = JSON.stringify(config).replace(/</g, "\\u003c");
   const title = show.title.replace(/[&<>"']/g, (character) => ({
     "&": "&amp;",
@@ -346,7 +352,7 @@ export function staticPlayerHtml(show: WebExportShow, config: Record<string, unk
   <script id="sp-data" type="application/json">${json}</script>
   ${config.offline || config.editor ? "" : `<script src="media/sp-client.js?v=${APP_VERSION}"></script>
   <script src="media/sp-analytics.js?v=${APP_VERSION}"></script>`}
-  ${offlinePlayer ? `<script>${offlinePlayer.replace(/<\/script/gi, "<\\/script")}</script>` : `<script${scriptNonce ? ` nonce="${scriptNonce}"` : ""} src="${config.editor ? "/sp-static-player.js" : "media/sp-static-player.js"}?v=${APP_VERSION}"></script>`}
+  ${offlinePlayer ? `<script>${offlinePlayer.replace(/<\/script/gi, "<\\/script")}</script>` : `<script${scriptNonce ? ` nonce="${scriptNonce}"` : ""} src="${config.editor ? "/sp-static-player.js" : "media/sp-static-player.js"}?v=${playerVersion}"></script>`}
 </body>
 </html>`;
 }
@@ -978,7 +984,9 @@ export async function exportShowToWebsiteBundle(
         }))
       }
     : config;
-  await writeFile(join(folderPath, "index.html"), staticPlayerHtml(show, playerConfig, offlinePlayer), "utf8");
+  // Re-publishing a player fix within the same app version must invalidate cached scripts.
+  const playerVersion = offlineWidth ? APP_VERSION : APP_VERSION + "-" + (await hashFileSha256(playerPath)).slice(0, 10);
+  await writeFile(join(folderPath, "index.html"), staticPlayerHtml(show, playerConfig, offlinePlayer, undefined, playerVersion), "utf8");
   await writeFile(join(folderPath, "show.json"), JSON.stringify(config, null, 2), "utf8");
   if (!offlineWidth) {
     if (accessMode === "public") {

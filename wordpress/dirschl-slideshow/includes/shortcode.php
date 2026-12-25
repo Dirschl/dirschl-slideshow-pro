@@ -7,7 +7,8 @@ if (!defined('ABSPATH')) {
 add_shortcode('dirschl_slideshow', 'slideshow_pro_shortcode');
 add_shortcode('slideshow_pro', 'slideshow_pro_shortcode');
 
-// Always print the bridge so Divi code-module embeds (without shortcode) work too.
+// Always load analytics and the fullscreen bridge for shortcodes and raw show iframes.
+add_action('wp_enqueue_scripts', 'slideshow_pro_request_embed_assets');
 add_action('wp_footer', 'slideshow_pro_print_embed_fullscreen_bridge', 5);
 
 function slideshow_pro_request_embed_assets() {
@@ -148,7 +149,40 @@ html.slideshow-pro-fs-css .slideshow-pro-frame.is-fullscreen *{
   var slots = new WeakMap();
   var chromePrev = null;
 
+  function slugFromSrc(src) {
+    try {
+      var url = new URL(src, window.location.href);
+      var parts = url.pathname.split("/").filter(Boolean);
+      var last = parts[parts.length - 1] || "";
+      var candidate = "";
+      if (last === "index.html" && parts.length >= 2) candidate = parts[parts.length - 2];
+      else {
+        var embedAt = parts.lastIndexOf("embed");
+        if (embedAt >= 0) candidate = parts[embedAt + 1] || "";
+      }
+      return /^[a-z0-9][a-z0-9-]{0,190}$/.test(candidate) ? candidate : "";
+    } catch (_error) {
+      return "";
+    }
+  }
+
+  function wrapRawEmbeds() {
+    document.querySelectorAll("iframe").forEach(function (iframe) {
+      var frame = iframe.closest(".slideshow-pro-frame");
+      var slug = (frame && frame.dataset.spSlug) || slugFromSrc(iframe.getAttribute("src") || iframe.src);
+      if (!slug) return;
+      if (!frame) {
+        frame = document.createElement("div");
+        frame.className = "slideshow-pro-frame";
+        iframe.parentNode.insertBefore(frame, iframe);
+        frame.appendChild(iframe);
+      }
+      if (!frame.dataset.spSlug) frame.dataset.spSlug = slug;
+    });
+  }
+
   function findFrame(source) {
+    wrapRawEmbeds();
     var frames = document.querySelectorAll(".slideshow-pro-frame iframe");
     for (var i = 0; i < frames.length; i += 1) {
       if (frames[i].contentWindow === source) {
@@ -331,11 +365,18 @@ html.slideshow-pro-fs-css .slideshow-pro-frame.is-fullscreen *{
   window.addEventListener("resize", layoutAll, { passive: true });
   window.addEventListener("scroll", layoutAll, { passive: true, capture: true });
   if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", portalAll);
+    document.addEventListener("DOMContentLoaded", function () {
+      wrapRawEmbeds();
+      portalAll();
+    });
   } else {
+    wrapRawEmbeds();
     portalAll();
   }
-  window.setTimeout(portalAll, 0);
+  window.setTimeout(function () {
+    wrapRawEmbeds();
+    portalAll();
+  }, 0);
   window.setTimeout(layoutAll, 250);
   window.setTimeout(layoutAll, 1000);
 })();
@@ -381,6 +422,10 @@ function slideshow_pro_shortcode($atts, $content = null, $tag = 'slideshow_pro')
 
     $folder_url = trim((string) $atts['folder_url']);
     $slug = sanitize_title((string) $atts['slug']);
+    if ($slug === '' && $folder_url !== '') {
+        $folder_path = (string) wp_parse_url($folder_url, PHP_URL_PATH);
+        $slug = sanitize_title(basename(untrailingslashit($folder_path)));
+    }
 
     if (!empty($folder_url)) {
         $src_base = trailingslashit($folder_url) . 'index.html';

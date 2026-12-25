@@ -12,6 +12,7 @@
     playback_complete: ["gallery.end", "complete"],
     playback_exit: ["gallery.end", "exit"],
     viewed_images: ["gallery.images", "viewed"],
+    viewed_videos: ["gallery.videos", "viewed"],
     share: ["gallery.share", "link"],
     fullscreen: ["gallery.fullscreen", "player"],
     download_click: ["download.click", "originals"],
@@ -45,6 +46,34 @@
 
   window.slideshowProGalleryStats = Object.freeze({ canTrack, store });
 
+  function slugFromSrc(src) {
+    try {
+      const url = new URL(src, window.location.href);
+      const parts = url.pathname.split("/").filter(Boolean);
+      const last = parts[parts.length - 1] || "";
+      let candidate = "";
+      if (last === "index.html" && parts.length >= 2) candidate = parts[parts.length - 2];
+      else {
+        const embedAt = parts.lastIndexOf("embed");
+        if (embedAt >= 0) candidate = parts[embedAt + 1] || "";
+      }
+      return /^[a-z0-9][a-z0-9-]{0,190}$/.test(candidate) ? candidate : "";
+    } catch (_) {
+      return "";
+    }
+  }
+
+  function frameSlug(iframe) {
+    const declared = iframe.closest(".slideshow-pro-frame")?.dataset.spSlug;
+    return declared || slugFromSrc(iframe.getAttribute("src") || iframe.src);
+  }
+
+  function findIframe(source) {
+    return Array.from(document.querySelectorAll("iframe")).find((element) =>
+      element.contentWindow === source && frameSlug(element)
+    );
+  }
+
   function allow(iframe, frame, granted) {
     iframe.contentWindow?.postMessage({ type: channel, slug: frame.slug, granted }, frame.origin);
     frame.granted = granted;
@@ -65,15 +94,14 @@
   window.addEventListener("message", (event) => {
     const message = event.data;
     if (message?.type !== channel || !event.source) return;
-    const iframe = Array.from(document.querySelectorAll(".slideshow-pro-frame[data-sp-slug] iframe"))
-      .find((element) => element.contentWindow === event.source);
-    const slug = iframe?.closest(".slideshow-pro-frame")?.dataset.spSlug;
+    const iframe = findIframe(event.source);
+    const slug = iframe ? frameSlug(iframe) : "";
     if (!iframe || !slug || message.slug !== slug || new URL(iframe.src).origin !== event.origin) return;
 
     let state = frames.get(iframe);
     if (message.event === "ready") {
       if (!state || state.origin !== event.origin || state.slug !== slug) {
-        state = { origin: event.origin, slug, sent: new Set(), imageBatches: 0 };
+        state = { origin: event.origin, slug, sent: new Set(), imageBatches: 0, videoBatches: 0 };
         frames.set(iframe, state);
       }
       allow(iframe, state, canTrack());
@@ -82,22 +110,26 @@
     }
     if (!state || !state.granted || !canTrack() || !Object.hasOwn(actions, message.event)) return;
     const type = message.event;
-    const numeric = type === "viewed_images" || type === "files_transferred";
+    const numeric = type === "viewed_images" || type === "viewed_videos" || type === "files_transferred";
     const value = numeric ? message.value : undefined;
     if (numeric && (!Number.isInteger(value) || value < 1 || value > 10000)) return;
     if (!numeric && state.sent.has(type)) return;
-    if (type === "viewed_images" && state.imageBatches >= 2) return;
+    if (type === "viewed_images" && state.imageBatches >= 100) return;
+    if (type === "viewed_videos" && state.videoBatches >= 100) return;
 
     const action = actions[type];
     if (action) {
       const [name, defaultLabel] = action;
-      const label = type === "viewed_images" && state.imageBatches > 0 ? "viewed-final" : defaultLabel;
+      const batched = (type === "viewed_images" && state.imageBatches > 0) ||
+        (type === "viewed_videos" && state.videoBatches > 0);
+      const label = batched ? "viewed-final" : defaultLabel;
       window.dirschlAnalytics.track(name, { product: "slideshow-pro", content: slug, name: label, value });
       if (type === "show_open" && window.dirschlAnalyticsConfig?.type === "news") {
         window.dirschlAnalytics.track("news.gallery", { product: "slideshow-pro", name: slug });
       }
     }
     if (type === "viewed_images") state.imageBatches++;
+    if (type === "viewed_videos") state.videoBatches++;
     if (!numeric) state.sent.add(type);
 
     store(slug, type, value);

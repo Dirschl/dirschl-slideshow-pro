@@ -114,11 +114,11 @@ function slideshow_pro_store_player_event(WP_REST_Request $request) {
     }
 
     $types = array('show_open', 'gallery_open', 'playback_start', 'playback_complete', 'playback_exit',
-        'viewed_images', 'share', 'fullscreen', 'download_click', 'files_transferred');
+        'viewed_images', 'viewed_videos', 'share', 'fullscreen', 'download_click', 'files_transferred');
     $type = $payload['event_type'] ?? '';
     $slug = $payload['slug'] ?? '';
     $value = $payload['value'] ?? null;
-    $numeric = in_array($type, array('viewed_images', 'files_transferred'), true);
+    $numeric = in_array($type, array('viewed_images', 'viewed_videos', 'files_transferred'), true);
     if (!is_string($slug) || !preg_match('/^[a-z0-9][a-z0-9-]{0,190}$/D', $slug)
         || !in_array($type, $types, true)
         || ($numeric ? !is_int($value) || $value < 1 || $value > 10000 : $value !== null)) {
@@ -191,7 +191,7 @@ function slideshow_pro_analytics_for_slug($slug, $limit = 50) {
     $summary = $wpdb->get_results(
         $wpdb->prepare(
             "SELECT event_type, COUNT(*) AS total, SUM(
-                 CASE WHEN event_type IN ('viewed_images', 'files_transferred') THEN CAST(detail AS UNSIGNED)
+                 CASE WHEN event_type IN ('viewed_images', 'viewed_videos', 'files_transferred') THEN CAST(detail AS UNSIGNED)
                  ELSE 0 END
              ) AS units
              FROM {$table}
@@ -208,7 +208,7 @@ function slideshow_pro_analytics_for_slug($slug, $limit = 50) {
         foreach ($summary as $row) {
             $n = (int) $row['total'];
             $type = (string) $row['event_type'];
-            $counts[$type] = in_array($type, array('viewed_images', 'files_transferred'), true) ? (int) $row['units'] : $n;
+            $counts[$type] = in_array($type, array('viewed_images', 'viewed_videos', 'files_transferred'), true) ? (int) $row['units'] : $n;
             $total += $n;
         }
     }

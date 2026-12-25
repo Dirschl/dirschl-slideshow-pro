@@ -57,12 +57,19 @@ test("player records consented, visible slides once and reports aggregate images
   api.complete();
   handlers.pagehide({ persisted: false });
   assert.deepEqual(parentMessages.map(({event}) => event),
-    ["ready", "show_open", "playback_start", "playback_complete", "viewed_images"]);
-  assert.equal(parentMessages.at(-1).value, 2);
+    ["ready", "show_open", "playback_start", "viewed_images", "viewed_images", "playback_complete"]);
+  assert.deepEqual(parentMessages.filter(({event}) => event === "viewed_images").map(({value}) => value), [1, 1]);
+  api.slide(2, "VIDEO", node, () => ({ onStage: true, playing: true }));
+  for (const fn of timeouts.values()) fn();
+  timeouts.clear();
+  handlers.pagehide({ persisted: false });
+  assert.equal(parentMessages.at(-1).event, "viewed_videos");
+  assert.equal(parentMessages.at(-1).value, 1);
   assert.ok(parentMessages.every(({origin}) => origin === site));
+  const tracked = parentMessages.length;
   grant(false);
   api.record("share");
-  assert.equal(parentMessages.length, 5);
+  assert.equal(parentMessages.length, tracked);
 });
 
 test("embed binds the registered iframe to fresh consent and publishes only safe fields", () => {
@@ -75,6 +82,7 @@ test("embed binds the registered iframe to fresh consent and publishes only safe
     src: "https://shows.example.org/example-show/index.html",
     contentWindow: { postMessage: (message, origin) => responses.push({ ...message, origin }) },
     closest: () => ({ dataset: { spSlug: "example-show" } }),
+    getAttribute: (name) => name === "src" ? iframe.src : null,
     isConnected: true
   };
   const window = {
@@ -84,7 +92,7 @@ test("embed binds the registered iframe to fresh consent and publishes only safe
     addEventListener(name, fn) { handlers[name] = fn; },
     setInterval() { return 10; }
   };
-  load("wordpress/slideshow-pro/assets/embed-analytics.js", {
+  load("wordpress/dirschl-slideshow/assets/embed-analytics.js", {
     window, document: { querySelectorAll: () => [iframe], addEventListener() {} }, URL,
     localStorage: { getItem: () => null }, fetch: async (...args) => calls.push(args),
   });
@@ -106,11 +114,91 @@ test("embed binds the registered iframe to fresh consent and publishes only safe
   send("show_open");
   send("viewed_images", { data: { value: 3 } });
   send("viewed_images", { data: { value: -1 } });
+  send("viewed_videos", { data: { value: 2 } });
   consent = false;
   send("share");
-  assert.deepEqual(tracking.map(([action]) => action), ["gallery.open", "news.gallery", "gallery.images"]);
+  assert.deepEqual(tracking.map(([action]) => action), ["gallery.open", "news.gallery", "gallery.images", "gallery.videos"]);
   assert.deepEqual(calls.map(([, options]) => JSON.parse(options.body)), [
     { schema: 1, slug: "example-show", event_type: "show_open" },
-    { schema: 1, slug: "example-show", event_type: "viewed_images", value: 3 }
+    { schema: 1, slug: "example-show", event_type: "viewed_images", value: 3 },
+    { schema: 1, slug: "example-show", event_type: "viewed_videos", value: 2 }
+  ]);
+});
+
+test("embed accepts a raw show iframe and reads the slug from the show URL", () => {
+  const responses = [];
+  const calls = [];
+  const handlers = {};
+  const iframe = {
+    src: "https://shows.example.org/weihnachtslieder-videos/index.html?fit=cover&controls=0",
+    contentWindow: { postMessage: (message, origin) => responses.push({ ...message, origin }) },
+    closest: () => null,
+    getAttribute: (name) => name === "src" ? iframe.src : null,
+    isConnected: true
+  };
+  const window = {
+    slideshowProAnalyticsEndpoint: "https://www.example.org/wp-json/slideshow-pro/v1/analytics/event",
+    dirschlAnalyticsConfig: {},
+    dirschlAnalytics: { hasConsent: () => true, track() {} },
+    addEventListener(name, fn) { handlers[name] = fn; },
+    setInterval() { return 10; },
+    location: { href: "https://www.example.org/" }
+  };
+  load("wordpress/dirschl-slideshow/assets/embed-analytics.js", {
+    window, document: { querySelectorAll: () => [iframe], addEventListener() {} }, URL,
+    localStorage: { getItem: () => null }, fetch: async (...args) => calls.push(args),
+  });
+  handlers.message({
+    source: iframe.contentWindow,
+    origin: "https://shows.example.org",
+    data: { type: "slideshow-pro-analytics-v1", slug: "weihnachtslieder-videos", event: "ready" },
+  });
+  handlers.message({
+    source: iframe.contentWindow,
+    origin: "https://shows.example.org",
+    data: { type: "slideshow-pro-analytics-v1", slug: "weihnachtslieder-videos", event: "show_open" },
+  });
+  assert.equal(responses.at(-1).granted, true);
+  assert.deepEqual(calls.map(([, options]) => JSON.parse(options.body)), [
+    { schema: 1, slug: "weihnachtslieder-videos", event_type: "show_open" }
+  ]);
+});
+
+test("embed reads the slug from the show URL when the shortcode slug is empty", () => {
+  const responses = [];
+  const calls = [];
+  const handlers = {};
+  const iframe = {
+    src: "https://shows.example.org/dirschl-slideshow-pro/index.html?fit=cover&controls=0",
+    contentWindow: { postMessage: (message, origin) => responses.push({ ...message, origin }) },
+    closest: () => ({ dataset: { spSlug: "" } }),
+    getAttribute: (name) => name === "src" ? iframe.src : null,
+    isConnected: true
+  };
+  const window = {
+    slideshowProAnalyticsEndpoint: "https://www.example.org/wp-json/slideshow-pro/v1/analytics/event",
+    dirschlAnalyticsConfig: {},
+    dirschlAnalytics: { hasConsent: () => true, track() {} },
+    addEventListener(name, fn) { handlers[name] = fn; },
+    setInterval() { return 10; },
+    location: { href: "https://www.example.org/app/slideshow-pro/" }
+  };
+  load("wordpress/dirschl-slideshow/assets/embed-analytics.js", {
+    window, document: { querySelectorAll: () => [iframe], addEventListener() {} }, URL,
+    localStorage: { getItem: () => null }, fetch: async (...args) => calls.push(args),
+  });
+  handlers.message({
+    source: iframe.contentWindow,
+    origin: "https://shows.example.org",
+    data: { type: "slideshow-pro-analytics-v1", slug: "dirschl-slideshow-pro", event: "ready" },
+  });
+  handlers.message({
+    source: iframe.contentWindow,
+    origin: "https://shows.example.org",
+    data: { type: "slideshow-pro-analytics-v1", slug: "dirschl-slideshow-pro", event: "show_open" },
+  });
+  assert.equal(responses.at(-1).granted, true);
+  assert.deepEqual(calls.map(([, options]) => JSON.parse(options.body)), [
+    { schema: 1, slug: "dirschl-slideshow-pro", event_type: "show_open" }
   ]);
 });

@@ -1,5 +1,5 @@
 === DIRSCHL Slideshow ===
-Stable tag: 2.7.3
+Stable tag: 2.7.5
 
 WordPress-Plugin für Fotopräsentationen aus Medienordnern und für veröffentlichte Shows aus der Desktop-App Slideshow Pro.
 
@@ -24,10 +24,12 @@ Kurzfassung:
 
 == Analytics ==
 Tab „Analytics“: Show, Galerie, Wiedergabestart, Ende, vorzeitiges Verlassen,
-Teilen, Vollbild, betrachtete Bilder und Downloads je Show.
+Teilen, Vollbild, betrachtete Bilder, betrachtete Videos und Downloads je Show.
+Der Shortcode funktioniert in jedem WordPress-Theme. Zusätzlich werden
+Show-iframes ohne Shortcode erkannt, etwa aus einem HTML- oder Code-Modul.
 
 Ab App 0.1.40 enthält jeder neue Webexport die neue Player-Messung. In WordPress
-braucht die Show das Slideshow-Pro-Plugin ab 2.6.12 und einen aktivierten DIRSCHL
+braucht die Show DIRSCHL Slideshow und einen aktivierten DIRSCHL
 Hub-Analytics-Adapter mit wirksamer Einwilligung. Statistiken zu direkten
 Show-Aufrufen außerhalb der WordPress-Einbettung erfordern eine eigene
 Consent-Integration. Die neuen Ereignisse übertragen keine E-Mail-Adressen,
@@ -64,6 +66,16 @@ Einzeldownload startet das Original direkt aus der Slideshow. Falls eine
 Freigabe erforderlich ist, wird der per E-Mail gesendete Code im Player eingegeben.
 
 == Changelog ==
+
+= 2.7.5 =
+* Übernimmt fortlaufende Bild- und Videozählungen während der Wiedergabe.
+
+= 2.7.4 =
+* Zählt eingebettete Shows auch ohne Shortcode und mit leerem Show-Slug.
+* Erfasst betrachtete Videos in der WordPress-Statistik.
+
+= 2.7.3 =
+* Unterstützt verwaltete Show-Freigaben mit eigener Upload-Berechtigung.
 
 = 2.7.2 =
 * Berücksichtigt im DIRSCHL Hub konfigurierte Testpfade. Aufrufe dort fließen nicht in die Nutzungsstatistik der Show ein.

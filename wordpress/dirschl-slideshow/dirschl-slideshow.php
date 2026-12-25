@@ -2,7 +2,7 @@
 /**
  * Plugin Name: DIRSCHL Slideshow
  * Description: Play photo slideshows from Happy Files, Real Media Library, or shows published with the Slideshow Pro desktop app.
- * Version: 2.7.3
+ * Version: 2.7.5
  * Author: DIRSCHL.com GmbH
  * License: GPL-3.0
  * License URI: https://www.gnu.org/licenses/gpl-3.0.html
@@ -16,7 +16,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-define('DIRSCHL_SLIDESHOW_VERSION', '2.7.3');
+define('DIRSCHL_SLIDESHOW_VERSION', '2.7.5');
 define('DIRSCHL_SLIDESHOW_LEGACY_PLUGIN', 'slideshow-pro/slideshow-pro.php');
 
 // Load after the old plugin during activation. It can still be active while WordPress validates this file.

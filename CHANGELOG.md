@@ -1,5 +1,12 @@
 # Änderungen
 
+## 0.1.65
+
+- Veröffentlichte Shows zählen eingebettete Aufrufe auch bei einem normalen iframe und bei einem leeren Show-Slug.
+- Die Statistik erfasst betrachtete Videos und übernimmt Bild- und Videozählungen schon während der Wiedergabe.
+- Der Vollbildwechsel wird erfasst, sobald die Show im Vollbild läuft.
+- Der WordPress-Shortcode ist für jedes Theme beschrieben, nicht nur für Divi.
+
 ## 0.1.64
 
 - Startet ein Video wegen der Autoplay-Regeln stumm, aktiviert der erste Klick ins Bild oder der Wechsel ins Vollbild den Ton. Die gewählte Stummschaltung bleibt erhalten.

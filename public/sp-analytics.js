@@ -22,6 +22,7 @@
 
     const channel = "slideshow-pro-analytics-v1";
     const seenImages = new Set();
+    const seenVideos = new Set();
     const recorded = new Set();
     let granted = false;
     let visible = false;
@@ -29,6 +30,7 @@
     let timer = null;
     let readyTimer = null;
     let imagesReported = 0;
+    let videosReported = 0;
 
     function send(event, value) {
       if (!granted) return;
@@ -53,7 +55,11 @@
         if (shown.type === "IMAGE" && shown.node.querySelector(".sp-image")?.naturalWidth > 0) {
           seenImages.add(shown.index);
         }
+        if (shown.type === "VIDEO") {
+          seenVideos.add(shown.index);
+        }
         if (state.playing && (data.slides.length > 1 || shown.type === "VIDEO")) record("playback_start");
+        flush(false);
       }, 500);
     }
 
@@ -62,6 +68,10 @@
       if (seenImages.size > imagesReported) {
         send("viewed_images", seenImages.size - imagesReported);
         imagesReported = seenImages.size;
+      }
+      if (seenVideos.size > videosReported) {
+        send("viewed_videos", seenVideos.size - videosReported);
+        videosReported = seenVideos.size;
       }
       if (end && recorded.has("playback_start") && !recorded.has("playback_complete") && !recorded.has("playback_exit")) {
         recorded.add("playback_exit");
@@ -87,8 +97,10 @@
         granted = message.granted;
         if (!granted) {
           seenImages.clear();
+          seenVideos.clear();
           recorded.clear();
           imagesReported = 0;
+          videosReported = 0;
         }
         refresh();
       });

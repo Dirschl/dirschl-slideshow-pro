@@ -1,14 +1,14 @@
 {
     "name": "DIRSCHL Slideshow",
     "slug": "dirschl-slideshow",
-    "version": "2.7.2",
+    "version": "2.7.5",
     "package": "https://www.dirschl.com/wp-json/dirschl-hub/v1/download/dirschl-slideshow",
     "homepage": "https://www.dirschl.com/wordpress/plugins/dirschl-slideshow/",
     "requires_php": "7.4",
     "author": "DIRSCHL.com GmbH",
     "sections": {
         "description": "Play photo slideshows from Happy Files, Real Media Library, or shows published with the Slideshow Pro desktop app.",
-        "changelog": "<h4>2.7.2</h4><p>Pages marked as test paths in DIRSCHL Hub are excluded from Slideshow usage statistics.</p><p>2.7.0 introduces media-folder slideshows and the new DIRSCHL Slideshow plugin name. Existing remote shows and shortcodes remain compatible.</p>"
+        "changelog": "<h4>2.7.5</h4><p>Übernimmt fortlaufende Bild- und Videozählungen während der Wiedergabe.</p><h4>2.7.4</h4><p>Zählt eingebettete Shows auch ohne Shortcode und mit leerem Show-Slug. Erfasst betrachtete Videos in der WordPress-Statistik.</p><h4>2.7.3</h4><p>Unterstützt verwaltete Show-Freigaben mit eigener Upload-Berechtigung.</p><h4>2.7.2</h4><p>Pages marked as test paths in DIRSCHL Hub are excluded from Slideshow usage statistics.</p><p>2.7.0 introduces media-folder slideshows and the new DIRSCHL Slideshow plugin name. Existing remote shows and shortcodes remain compatible.</p>"
     },
     "autoupdate": true,
     "banners": {

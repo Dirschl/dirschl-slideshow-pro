@@ -1489,6 +1489,7 @@ window.SlideshowYouTube = SlideshowYouTube;
   function updateFullscreenButton() {
     softBlockUntil = Date.now() + 700;
     applyFullscreenLetterbox();
+    if (isFullscreenActive()) telemetry?.record("fullscreen");
     // Native FS can end via Escape — tell the parent to restore WP admin chrome.
     if (!fullscreenElement() && !cssFullscreen) {
       notifyParentFullscreen(false, "native");
@@ -1505,6 +1506,7 @@ window.SlideshowYouTube = SlideshowYouTube;
     // Tell the parent first so it can expand / hide site chrome before we measure.
     notifyParentFullscreen(cssFullscreen, "css");
     applyFullscreenLetterbox();
+    if (cssFullscreen) telemetry?.record("fullscreen");
     window.setTimeout(() => {
       applyFullscreenLetterbox();
       ensureActiveMediaVisible();

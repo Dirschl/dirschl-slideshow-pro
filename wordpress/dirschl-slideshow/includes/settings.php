@@ -428,7 +428,7 @@ function slideshow_pro_render_analytics_tab() {
         </table>
 
         <h2>Events je Show</h2>
-        <p class="description">Statistik für eingebettete Shows nach erteilter Analytics-Einwilligung. Betrachtete Bilder und übertragene Dateien werden als Summen ausgewiesen. Die Spalte „Gesamt“ zählt Ereignisse.</p>
+        <p class="description">Statistik für eingebettete Shows nach erteilter Analytics-Einwilligung. Betrachtete Bilder, betrachtete Videos und übertragene Dateien werden als Summen ausgewiesen. Die Spalte „Gesamt“ zählt Ereignisse.</p>
 
         <?php if (empty($rows)) : ?>
             <p>Noch keine Analytics-Events. Show öffnen oder Downloads starten — Events kommen über <code>/wp-json/slideshow-pro/v1/analytics/event</code>.</p>
@@ -444,6 +444,7 @@ function slideshow_pro_render_analytics_tab() {
                         <th>Abgeschlossen</th>
                         <th>Vorzeitig verlassen</th>
                         <th>Betrachtete Bilder</th>
+                        <th>Betrachtete Videos</th>
                         <th>Download-Klicks</th>
                         <th>Übertragene Dateien</th>
                         <th>Geteilt</th>
@@ -470,7 +471,7 @@ function slideshow_pro_render_analytics_tab() {
                             <td><?php echo esc_html((string) ($counts['show_open'] ?? 0)); ?></td>
                             <td><?php echo esc_html((string) ($counts['download'] ?? 0)); ?></td>
                             <td><?php echo esc_html((string) ($counts['gallery_open'] ?? 0)); ?></td>
-                            <?php foreach (array('playback_start', 'playback_complete', 'playback_exit', 'viewed_images', 'download_click', 'files_transferred', 'share', 'fullscreen') as $type) : ?>
+                            <?php foreach (array('playback_start', 'playback_complete', 'playback_exit', 'viewed_images', 'viewed_videos', 'download_click', 'files_transferred', 'share', 'fullscreen') as $type) : ?>
                                 <td><?php echo esc_html((string) ($counts[$type] ?? 0)); ?></td>
                             <?php endforeach; ?>
                             <td><strong><?php echo esc_html((string) ($row['total'] ?? 0)); ?></strong></td>
